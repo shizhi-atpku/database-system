@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import {sqlite,mysql,read} from '../server/db.mjs';
+import {api} from '../shared/api.mjs';
+const meta=JSON.parse(read('data/catalog.json'));
+const db=process.env.DB_DRIVER==='mysql'?mysql():await sqlite(':memory:');
+let cookie='';
+async function send(p,body,code=200,env={ALLOW_EDIT:'1'}){
+ const req=new Request('https://local.test/api/'+p,{method:body?'POST':'GET',headers:{cookie,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+ const r=await api(req,db,meta,env);const out=await r.json();
+ assert.equal(r.status,code,JSON.stringify(out).slice(0,150));
+ if(r.headers.get('set-cookie'))cookie=r.headers.get('set-cookie').split(';')[0];return out;
+}
+const stats=await send('stats');
+assert.equal(stats.tables.length,25);
+const v=await send('versions?id=1');
+assert.equal(v[0].digest,v[1].digest);assert.notEqual(v[0].digest,v[2].digest);
+assert.equal(v[0].from,v[1].to);
+assert.equal((await send('chunk?id=3')).vec.length,78);
+for(const [i,id] of [43,44,1].entries())assert.equal((await send('trace?id='+id)).hits[0].version,i+1);
+const q='敦煌壁画体现了怎样的文化交流？';
+for(const snapshot of [1,2,3]){
+ const x=await send('context',{q,snapshot});assert.ok(x.context.every(e=>e.version===snapshot));
+}
+await send('publish',{doc:1},403,{});
+const sec=[{heading:'演示文字',text:'附录示范使用纸张和竹片。😀'}];
+const doc=(await send('publish',{name:'附录示范',category:'传统技艺',sections:sec})).doc;
+const initial=await send('search',{q:'附录示范使用纸张和竹片',style:'摘编'});
+const a=await send('trace?id='+initial.id);
+assert.ok(a.hits[0].docId===doc&&a.hits[0].version===1);
+const pub=await send('publish',{doc,base:1,sections:[{heading:'演示文字',text:'附录示范使用黏土与稻草。'}]});
+assert.equal(pub.version,2);
+await send('publish',{doc,base:1,sections:sec},409);
+const curr=await send('context',{q:'附录示范使用黏土与稻草'});
+assert.equal(curr.context[0].version,2);
+assert.deepEqual((await send('trace?id='+initial.id)).hits,a.hits);
+await send('regenerate',{id:initial.id,style:'要点'});
+const updated=await send('trace?id='+initial.id);
+assert.equal(updated.rounds.length,2);assert.equal(updated.rounds[1].answer,updated.rounds[0].answer);
+await send('publish',{doc,base:2,restore:1});
+const final=await send('versions?id='+doc);
+assert.equal(final.length,3);assert.equal(final[0].digest,final[2].digest);
+assert.equal(final[0].to,null);
+assert.equal(final[0].sections[0].end,[...sec[0].text].length);
+const other=cookie;cookie='';await send('trace?id='+initial.id,null,404);
+cookie=other;
+const gen=await send('search',{q},200,{AI:{run:async()=>({response:'测试回答 [1]'})}});
+assert.equal(gen.type,'模型生成');
+const bad=await send('search',{q},200,{AI:{run:async()=>({response:'错误 [2]'})}});
+assert.ok(bad.type.startsWith('原文摘编'));
+console.log('PASS',db.kind,'来源、版本快照、编辑、过期提交、回放、轮次、恢复、会话与引用格式校验');
+db.close();

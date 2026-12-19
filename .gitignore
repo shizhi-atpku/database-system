@@ -11,3 +11,6 @@ node_modules/
 *.tar.gz
 *.zip
 wrangler.local.json
+
+portable/
+.openai/

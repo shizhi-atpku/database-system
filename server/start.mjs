@@ -4,7 +4,8 @@ import path from 'node:path';
 import {read,root,sqlite,mysql} from './db.mjs';
 import {api} from '../shared/api.mjs';
 const env=process.env,port=+(env.PORT||18114),host=env.HOST||'127.0.0.1';
-const db=env.DB_DRIVER==='mysql'?mysql():await sqlite(env.SQLITE_PATH||path.resolve(root,'runtime/library.sqlite'));
+if(host==='127.0.0.1')env.ALLOW_EDIT='1';
+const db=env.DB_DRIVER==='mysql'?mysql():await sqlite(env.SQLITE_PATH||path.resolve(root,'runtime/heritage-v2.sqlite'));
 const meta=JSON.parse(read('data/catalog.json'));
 const staticFiles={'/':['public/index.html','text/html'],'/app.js':['public/app.js','text/javascript'],'/style.css':['public/style.css','text/css'],'/mountain.jpg':['public/mountain.jpg','image/jpeg'],'/atlas.jpg':['public/atlas.jpg','image/jpeg'],'/icon.svg':['public/icon.svg','image/svg+xml']};
 const health=await api(new Request('http://localhost/api/health'),db,meta);
@@ -21,7 +22,7 @@ const server=http.createServer(async (req,res)=>{
   }
   if(!url.pathname.startsWith('/api/')){res.writeHead(404).end();return}
   const chunks=[];let len=0;
-  for await(const part of req){len+=part.length;if(len>4096){res.writeHead(413).end();return}chunks.push(part)}
+  for await(const part of req){len+=part.length;if(len>24000){res.writeHead(413).end();return}chunks.push(part)}
   const headers=new Headers(req.headers);
   if(env.TRUST_PROXY==='1'&&req.headers.origin==='https://'+req.headers.host)headers.set('origin',origin);
   const request=new Request(url,{method:req.method,headers,body:len?Buffer.concat(chunks):undefined});
