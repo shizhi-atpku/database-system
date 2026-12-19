@@ -17,7 +17,7 @@ for class projects
 
 ## 启动与复现
 
-- Windows 安装 Node.js 24 和 MySQL 8.0.17 以上版本，双击 `Start-MySQL.cmd`。默认地址为 http://127.0.0.1:18114/ 。自动创建独立命名管道实例，资料在 `runtime/mysql-v2`。关闭时用 Ctrl+C。启动器不使用已装服务的数据目录，无须填写原有数据库密码。
+- Windows 安装 Node.js 24 和 MySQL 8.0.17 以上版本，双击 `Start-MySQL.cmd`。默认地址为 http://127.0.0.1:18114/ 。自动创建独立命名管道实例，默认资料在 `runtime/mysql-v2`。路径含中文时会在最近的英文父目录下使用 `.yiji-runtime`，窗口显示实际路径。也可以用 MYSQL_DEMO_HOME 指定独立英文目录。关闭时用 Ctrl+C。启动器不使用已装服务的数据目录，无须填写原有数据库密码。
 - 使用已有 MySQL 实例时请先选空白环境。按顺序运行 `sql/01_schema.sql`、`sql/02_seed.sql`、`sql/03_queries.sql`、`sql/04_workflow.sql`。脚本会创建 `database_114`，如有同名库应停止执行。配置 mysql 客户端登录路径 yiji，设置 DB_DRIVER=mysql 后运行 `node server/start.mjs`。自定义配置可使用 MYSQL_DEFAULTS_FILE 环境变量。
 - 无 MySQL 时双击 `Start-SQLite.cmd`，或执行 `node server/start.mjs`。此模式使用 Node.js 内置 SQLite。仅绑定本机时默认启用编辑。若对外部署，保持共享语料只读。
 - 不安装数据库可使用 GitHub Pages。浏览器版将 SQLite 副本保存在本机 IndexedDB。若浏览器禁止持久化，页面显示临时模式。旧版浏览器历史不自动迁入新版。直接离线演示请打开构建生成的 `portable/heritage.html`。
