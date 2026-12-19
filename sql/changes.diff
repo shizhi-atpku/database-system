@@ -1,0 +1,132 @@
+--- 数据库代码1.sql
++++ 01_schema.sql
+@@ -1,3 +1,3 @@
+-create database database_114;
++create database database_114 default character set utf8mb4;
+ use database_114;
+ # E07 文化遗产知识库
+@@ -16,9 +16,8 @@
+     title varchar(500) not null comment '题名',
+     category varchar(30) comment '文献类别',
+-    pub_date varchar(10) comment '发布日期',
++    pub_date varchar(40) comment '发布日期',
+     std_identifier varchar(100) unique comment '标准标识',
+     mgmt_status enum('在库','下架') not null default '在库' comment '管理状态',
+-    foreign key (kb_id) references knowledge_base (kb_id),
+-    check (regexp_like(pub_date,'^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$'))
++    foreign key (kb_id) references knowledge_base (kb_id)
+ ) collate=utf8mb4_0900_bin comment='文献';
+ 
+@@ -64,5 +63,5 @@
+     version_no integer comment '版本序号',
+     file_uri varchar(500) not null comment '原件地址',
+-    text_uri varchar(500) unique comment '规范文本地址',
++    text_uri varchar(500) comment '规范文本地址',
+     text_digest char(64) comment '规范文本摘要',
+     parse_config json comment '解析分段配置',
+@@ -77,5 +76,5 @@
+     check (valid_from is null or status = '成功'),
+     check (valid_to is null or (valid_from is not null and valid_to >= valid_from)),
+-    check (status <> '成功' or (text_uri is not null and text_digest is not null))
++    check (status <> '成功' or (text_uri is not null or text_digest is not null))
+ ) collate=utf8mb4_0900_bin comment='处理版本';
+ 
+@@ -96,5 +95,5 @@
+         or (doc_id is not null and first_version_no is not null)),
+     check (status <> '仅书目' or (doc_id is not null and first_version_no is null)),
+-    check ((status = '失败') = (fail_reason is not null)),
++    check (fail_reason is null or status = '失败'),
+     check (status <> '失败' or first_version_no is null)
+ ) collate=utf8mb4_0900_bin comment='采集记录';
+@@ -213,5 +212,5 @@
+     check ((status = '成功') = (input_digest is not null)),
+     check ((status = '成功') = (succeeded_at is not null)),
+-    check ((status = '失败') = (fail_reason is not null))
++    check (fail_reason is null or status = '失败')
+ ) collate=utf8mb4_0900_bin comment='片段编码';
+ 
+@@ -222,4 +221,12 @@
+     account_status enum('正常','停用') not null default '正常' comment '账户状态'
+ ) collate=utf8mb4_0900_bin comment='用户';
++
++# E16 测试题
++create table test_question (
++    question_id bigint auto_increment primary key comment '测试题ID',
++    question_text text not null comment '题目正文',
++    note text comment '题目说明',
++    created_at timestamp not null default current_timestamp comment '创建时间'
++) collate=utf8mb4_0900_bin comment='测试题';
+ 
+ # E02 检索请求
+@@ -268,6 +275,6 @@
+     unique (request_id, kw_rank),
+     unique (request_id, vec_rank),
+-    check ((kw_rank is null) = (kw_score is null)),
+-    check ((vec_rank is null) = (vec_distance is null)),
++    check (kw_score is null or kw_rank is not null),
++    check (vec_distance is null or vec_rank is not null),
+     check (origin <> '检索命中'
+         or ((kw_rank is not null or vec_rank is not null) and final_rank is not null)),
+@@ -293,5 +300,5 @@
+     check (round_no >= 1),
+     check (status <> '已生成' or (answer_text is not null and gen_config_id is not null)),
+-    check ((status = '失败') = (fail_reason is not null))
++    check (fail_reason is null or status = '失败')
+ ) collate=utf8mb4_0900_bin comment='回答文本';
+ 
+@@ -323,12 +330,4 @@
+ ) collate=utf8mb4_0900_bin comment='相关性标注';
+ 
+-# E16 测试题
+-create table test_question (
+-    question_id bigint auto_increment primary key comment '测试题ID',
+-    question_text text not null comment '题目正文',
+-    note text comment '题目说明',
+-    created_at timestamp not null default current_timestamp comment '创建时间'
+-) collate=utf8mb4_0900_bin comment='测试题';
+-
+ # 自动编号和版本生效时间
+ delimiter $$
+@@ -380,6 +379,7 @@
+ begin
+     if old.mgmt_status = '在库' and new.mgmt_status = '下架' then
+-        update doc_version set valid_to = now()
+-        where doc_id = new.doc_id and valid_from is not null and valid_to is null;
++        update doc_version set valid_to = greatest(valid_from, now())
++        where doc_id = new.doc_id and valid_from is not null
++          and (valid_to is null or valid_to > now());
+     end if;
+ end$$
+@@ -389,8 +389,22 @@
+ begin
+     declare next_round int;
++    if new.gen_config_id is not null and exists (
++        select 1 from model_config where config_id = new.gen_config_id and purpose <> '生成'
++    ) then
++        signal sqlstate '45000' set message_text = '回答须使用生成配置';
++    end if;
+     if new.round_no is null then
+         select coalesce(max(a.round_no),0) + 1 into next_round
+         from answer a where a.request_id = new.request_id for share;
+         set new.round_no = next_round;
++    end if;
++end$$
++
++create trigger answer_before_update before update on answer for each row
++begin
++    if new.gen_config_id is not null and exists (
++        select 1 from model_config where config_id = new.gen_config_id and purpose <> '生成'
++    ) then
++        signal sqlstate '45000' set message_text = '回答须使用生成配置';
+     end if;
+ end$$
+@@ -410,5 +424,8 @@
+ select c.* from chunk c
+ join doc_version v on v.doc_id = c.doc_id and v.version_no = c.version_no
+-where v.valid_from <= now() and (v.valid_to is null or v.valid_to > now());
++join document d on d.doc_id = c.doc_id
++join knowledge_base k on k.kb_id = d.kb_id
++where d.mgmt_status = '在库' and k.status = '启用'
++  and v.valid_from <= now() and (v.valid_to is null or v.valid_to > now());
+ 
+ # 片段的题名、来源、作者和原文位置
