@@ -30,5 +30,5 @@ const server=http.createServer(async (req,res)=>{
   res.writeHead(result.status,Object.fromEntries(result.headers));res.end(Buffer.from(await result.arrayBuffer()));
  }catch(e){console.error('请求失败',e.message.slice(0,160));res.writeHead(500,{'content-type':'application/json;charset=utf-8'}).end(JSON.stringify({error:'数据库暂不可用，请检查服务连接。'}))}
 });
-server.listen(port,host,()=>console.log('遗迹文库 http://'+host+':'+port+'/   '+db.kind));
+server.listen(port,host,()=>console.log('遗迹智库 http://'+host+':'+port+'/   '+db.kind));
 process.on('SIGINT',()=>server.close(()=>{db.close();process.exit()}));

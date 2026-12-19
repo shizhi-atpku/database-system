@@ -45,7 +45,7 @@ try{
    writeFileSync(join(base,'ready.flag'),'ok');
  }
  process.env.DB_DRIVER='mysql';process.env.MYSQL_DEFAULTS_FILE=config;process.env.MYSQL_BIN=join(bin,'mysql.exe');
- if(process.argv.includes('--test')){exec('mysql',login,readFileSync(resolve('sql','03_queries.sql')));await import('../tests/check.mjs');await import('../tests/constraints.mjs');await import('../tests/versions.mjs');stop()}
+ if(process.argv.includes('--test')){for(const name of ['03_queries.sql','04_workflow.sql'])exec('mysql',login,readFileSync(resolve('sql',name)));await import('../tests/check.mjs');await import('../tests/constraints.mjs');await import('../tests/versions.mjs');stop()}
  else{
    process.once('SIGINT',stop);process.once('SIGTERM',()=>{stop();process.exit(0)});
    process.on('exit',stop);

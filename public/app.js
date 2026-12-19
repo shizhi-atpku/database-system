@@ -145,7 +145,7 @@ async function route(){
  const d=doc(id)||cat.docs[0],selected=k==='trace'?'history':k;
  $('nav').innerHTML=Object.entries(menu).map(([key,name],i)=>([0,3,7].includes(i)?'<small>'+({0:'工作台',3:'知识管理',7:'分析与结构'})[i]+'</small>':'')+link('#'+key,icon(key)+name+(key==='versions'?'<em>'+cat.versions+'</em>':''),key===selected?'active':'')).join('');
  $('crumb').innerHTML='<span>文化遗产知识库　 /　 </span>'+menu[selected];
- $('toolbar').innerHTML=badge(cat.llm?'生成模型已配置':'原文摘编')+btn('help',icon('help')+' 使用说明','','plain');
+ $('toolbar').innerHTML=(window.localRequest?ext('https://yiji-heritage-114.pages.dev/','在线 AI 问答'):'')+badge(cat.llm?'生成模型已配置':'原文摘编')+btn('help',icon('help')+' 使用说明','','plain');
  $('status').innerHTML='<small><i></i>'+esc(cat.db)+'</small><small>'+(cat.editable?'个人演示库 · 可编辑':'共享语料 · 独立会话')+'</small>';
  document.title=menu[selected]+' · 遗迹智库';
  main.innerHTML='<p class="loading">正在读取'+menu[selected]+'…</p>';
