@@ -13,7 +13,7 @@ const DB={prepare(sql){
 }};
 const url='https://example.invalid/';
 const req=async(p,input={})=>app.fetch(new Request(url+p,input),{DB});
-for(const p of ['','style.css','app.js','atlas.jpg','mountain.jpg','icon.svg'])assert.equal((await req(p)).status,200);
+for(const p of ['','style.css','app.js','admin.js','atlas.jpg','mountain.jpg','icon.svg'])assert.equal((await req(p)).status,200);
 const h=await(await req('api/health')).json();assert.equal(h.chunks,108);
 const cat=await req('api/catalog'),cookie=cat.headers.get('set-cookie').split(';')[0];
 assert.equal((await cat.json()).docs.length,36);
@@ -23,7 +23,7 @@ const a=await(await req('api/search',post)).json();assert.deepEqual(a.cites,[34]
 assert.equal((await(await req('api/history',{headers:{cookie}})).json()).length,1);
 assert.equal((await(await req('api/history')).json()).length,0);
 assert.equal((await req('api/search',{...post,headers:{...post.headers,origin:'https://other.invalid'}})).status,403);
-assert.equal((await(await req('api/evaluate')).json()).length,3);
+assert.equal((await req('api/evaluate')).status,403);
 assert.equal((await req('api/history',{method:'DELETE',headers:{cookie}})).status,200);
 assert.equal(d.prepare('select count(*) as n from citation').get().n,oldCount);
 assert.deepEqual(d.prepare('pragma foreign_key_check').all(),[]);

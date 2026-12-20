@@ -5,13 +5,13 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 process.chdir(root);
 const read=f=>readFileSync(f,'utf8');
 const assets={};
-for(const [name,type] of Object.entries({'index.html':'text/html; charset=utf-8','app.js':'text/javascript; charset=utf-8','style.css':'text/css; charset=utf-8','atlas.jpg':'image/jpeg','mountain.jpg':'image/jpeg','icon.svg':'image/svg+xml'})){
+for(const [name,type] of Object.entries({'index.html':'text/html; charset=utf-8','app.js':'text/javascript; charset=utf-8','admin.js':'text/javascript; charset=utf-8','style.css':'text/css; charset=utf-8','atlas.jpg':'image/jpeg','mountain.jpg':'image/jpeg','icon.svg':'image/svg+xml'})){
  assets[name==='index.html'?'/':'/'+name]=[type,readFileSync('public/'+name,type==='image/jpeg'?'base64':'utf8')];
 }
 const shared=read('shared/search.mjs').replaceAll('export ','');
-const service=(read('shared/records.mjs')+'\n'+read('shared/api.mjs')).replace(/^import .*$/gm,'').replaceAll('export ','');
+const service=(read('shared/records.mjs')+'\n'+read('shared/admin.mjs')+'\n'+read('shared/api.mjs')).replace(/^import .*$/gm,'').replaceAll('export ','');
 const worker=read('worker/index.js').replace(/^import .*$/gm,'');
-const metadata=JSON.parse(read('data/catalog.json')).map(({id,name,place,aliases})=>({id,name,place,aliases}));
+const metadata=JSON.parse(read('data/catalog.json')).map(({id,name,place,aliases,title,category})=>({id,name,place,aliases,title,category}));
 const seed=read('generated/seed.json');
 const out=shared+'\n'+service+'\nconst assets='+JSON.stringify(assets)+';\nconst metadata='+JSON.stringify(metadata)+';\nconst seed='+seed+';\n'+worker;
 mkdirSync('dist/server',{recursive:true});
@@ -25,7 +25,7 @@ function page(offline){
  const deps=offline?inline(read('vendor/sql-wasm.js')):'<script src="./vendor/sql-wasm.js"></script>';
  const scripts=deps+inline('(function(){\n'+shared+'\n'+service+'\nconst metadata='+JSON.stringify(metadata)+';\n'+source+'\n})();');
  const app=offline?inline(read('public/app.js')):'<script src="./public/app.js" defer></script>';
- return read('public/index.html').replace('<script src="./app.js" defer></script>',()=>scripts+app);
+ return read('public/index.html').replace('<script src="./admin.js" defer></script>','').replace('<script src="./app.js" defer></script>',()=>scripts+app);
 }
 writeFileSync('index.html',page(false).replace('href="./icon.svg"','href="./public/icon.svg"').replace('href="./style.css"','href="./public/style.css"'));
 const single=page(true).replace('<link rel="icon" href="./icon.svg">','')

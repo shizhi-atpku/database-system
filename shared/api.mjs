@@ -1,8 +1,9 @@
-import {groups,modes,search,evaluate} from './search.mjs';
+import {adminApi,signedIn} from './admin.mjs';
+import {modes,search,evaluate} from './search.mjs';
 import {versions,stats,inspect,trace,publish,makeId} from './records.mjs';
 const sql={
   chunks:`select c.chunk_id,c.doc_id,c.seq_no,c.content,c.section_path,c.para_no,c.char_start,c.char_end,d.title,d.category,d.pub_date,
- v.authors,v.sources,v.locator,v.version_no,
+ vv.parse_config,v.authors,v.sources,v.locator,v.version_no,
  (select a.locator from acquisition a join doc_version av on av.doc_id=a.doc_id and av.version_no=a.first_version_no where a.doc_id=d.doc_id and av.file_uri=vv.file_uri and a.status='成功' order by a.acq_id limit 1) as url,
  e.vec
  from v_current_chunk c
@@ -32,6 +33,7 @@ export async function readCorpus(db,metadata,snapshot=0){
  }
  const rows=chunks.map(c=>{
    const id=+c.chunk_id,docId=+c.doc_id,tf=JSON.parse(c.weights||'{}'),meta=metadata.find(d=>d.id===docId);
+   if(snapshot){const cfg=JSON.parse(c.parse_config||'{}');c.title=cfg.title||meta?.title||c.title;c.category=cfg.category||meta?.category||c.category}
    if(!seen.has(docId))seen.set(docId,{id:docId,name:c.title.split(' · ')[0],title:c.title,place:meta?.place||'',category:c.category,source:c.url,origin:c.sources,author:c.authors,version:+c.version_no,date:c.pub_date,sections:[]});
    const s={id,docId,category:c.category,heading:c.section_path,text:c.content,loc:c.locator,seq:+c.seq_no,version:+c.version_no,start:+c.char_start,end:+c.char_end};
    seen.get(docId).sections.push(s);
@@ -121,13 +123,17 @@ export async function api(req,db,metadata,env={}){
   const [r]=await db.all('select count(*) as n,count(distinct doc_id) as docs from v_current_chunk');
   return json({status:'ok',database:db.kind,chunks:+r.n,documents:+r.docs});
  }
- const user=await session(req,env),owner=[user.id,user.name],editable=env.ALLOW_EDIT==='1'&&db.kind!=='Cloudflare D1';
+ const managed=db.managed||db.kind==='Cloudflare D1';
+ const admin=managed?await signedIn(req,db):null;
+ if(path.startsWith('/api/admin/'))return managed?adminApi(req,db,metadata,env,admin,json):out('当前环境是个人副本',404);
+ const user=await session(req,env),owner=[user.id,user.name],editable=managed?!!admin:env.ALLOW_EDIT==='1';
+ if(managed&&!admin&&['/api/versions','/api/chunk','/api/evaluate','/api/publish'].includes(path))return out('此功能需要管理员登录',403);
  const id=Number(url.searchParams.get('id'));
  if(method==='GET'){
-  if(path==='/api/stats')return json(await stats(db,user.id),200,user.headers);
+  if(path==='/api/stats')return json(await stats(db,user.id,!managed||!!admin),200,user.headers);
   if(['/api/versions','/api/chunk','/api/trace'].includes(path)){
    if(!Number.isSafeInteger(id)||id<1)return out('编号无效');
-   const data=await (path==='/api/trace'?trace(db,id,owner):path==='/api/chunk'?inspect(db,id):versions(db,id));
+   const data=await (path==='/api/trace'?trace(db,id,owner,metadata):path==='/api/chunk'?inspect(db,id):versions(db,id,metadata));
    return data?json(data,200,user.headers):out('记录不可用',404);
   }
  }
@@ -143,7 +149,8 @@ export async function api(req,db,metadata,env={}){
  if(path==='/api/catalog'&&method==='GET'){
     const c=await readCorpus(db,metadata);
     const [n]=await db.all('select (select count(*) from doc_version) as n,(select count(*) from chunk) as fragments,(select dimension from embedding_config where config_id=1) as dim');
-    return json({editable,model:modelOf(env),groups,versions:+n.n,total:+n.fragments,dim:+n.dim,docs:c.docs,tests:c.tests.length,chunks:c.rows.length,db:db.kind,llm:!!modelOf(env)},200,user.headers);
+    const topics=(await db.all('select topic_name from topic order by topic_name')).map(x=>x.topic_name);
+    return json({managed:!!managed,admin:admin?.label||'',editable,model:modelOf(env),groups:topics,versions:+n.n,total:+n.fragments,dim:+n.dim,docs:c.docs,tests:c.tests.length,chunks:c.rows.length,db:db.kind,llm:!!modelOf(env)},200,user.headers);
  }
  if(path==='/api/evaluate'&&method==='GET'){
    const c=await readCorpus(db,metadata);
@@ -156,15 +163,16 @@ export async function api(req,db,metadata,env={}){
  try{const raw=await req.text();if(raw.length>15000)return out('请求过长',413);input=JSON.parse(raw)}catch{return out('请求格式有误')}
  if(!input||typeof input!=='object')return out('请提交对象');
  if(path==='/api/publish'){
-  if(!editable)return out('共享语料只读，请在独立副本中发布',403);
+  if(managed||!editable)return out('请使用管理端发布',403);
   const changed=await publish(db,input,metadata,dateString());
   return changed.error?out(changed.error,409):json(changed,200,user.headers);
  }
  const style=input.style||'简答',snapshot=input.snapshot||0;
+ if(managed&&!admin&&snapshot!==0)return out('历史快照仅供管理员核对',403);
  if(!['简答','要点','摘编'].includes(style)||![0,1,2,3].includes(snapshot))return out('请检查版本和回答方式');
  if(path==='/api/regenerate'){
   if(!Number.isSafeInteger(input.id))return out('编号无效');
-  const t=await trace(db,input.id,owner);
+  const t=await trace(db,input.id,owner,metadata);
   if(!t||t.example)return out('只能为自己的请求继续生成',403);
   if(t.rounds.length>=10)return out('请重新检索后继续生成');
   const ev=t.hits.filter(h=>h.used).map(h=>({id:h.chunkId,text:h.text}));
@@ -174,7 +182,7 @@ export async function api(req,db,metadata,env={}){
  }
  const q=typeof input?.q==='string'?input.q.trim():'',mode=input?.mode||'混合',category=input?.category||'',top=input?.top??6;
  if(!q||q.length>160||/[\x00-\x1f]/.test(q))return out('请输入 1 至 160 个字符');
- if(!modes.includes(mode)||!['',...groups].includes(category)||![3,6,10].includes(top))return out('请检查检索方式、专题和条数');
+ if(!modes.includes(mode)||(typeof category!=='string'||category&&!(await db.all('select topic_name from topic where topic_name=?',[category])).length)||![3,6,10].includes(top))return out('请检查检索方式、专题和条数');
  const start=Date.now(),time=dateString(),rid=makeId();
  const [c,acc]=await Promise.all([readCorpus(db,metadata,snapshot),db.all("select display_name,account_status from app_user where user_id=?",[user.id])]);
  if(acc.length&&(acc[0].display_name!==user.name||acc[0].account_status!=='正常'))return out('当前会话不可用',403);

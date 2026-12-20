@@ -10,5 +10,12 @@ with zipfile.ZipFile(r/'portable/cloudflare-pages.zip','w',zipfile.ZIP_DEFLATED)
     pack.writestr('_worker.js',s)
     for p in (r/'public').iterdir():
         if p.is_file():pack.write(p,p.name)
+    pack.writestr('_headers',"""/*
+  Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY
+  Cache-Control: no-cache
+""")
     pack.writestr('_routes.json','{"version":1,"include":["/api/*"],"exclude":[]}')
 print('已构建 Cloudflare Pages 上传包')

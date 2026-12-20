@@ -10,7 +10,7 @@
     "start": "node server/start.mjs",
     "test": "node tests/check.mjs && node tests/versions.mjs",
     "build": "node scripts/seed.mjs && node scripts/build.mjs",
-    "validate": "node tests/worker.mjs",
+    "validate": "node tests/worker.mjs && node tests/admin.mjs",
     "preview": "node server/start.mjs"
   }
 }
