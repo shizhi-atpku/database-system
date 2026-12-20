@@ -57,7 +57,7 @@ function askForm(){
 }
 function home(){
  return '<div class="hero"><small>文化遗产知识库　/　RAG</small><h1>从问题到证据</h1><p>检索知识片段，核对回答引用的每一版资料。</p>'+askForm()+
- '<div class="hint">'+(cat.llm?'已配置生成模型 · 仅将问题和选中证据提交给模型，请勿输入隐私信息。':'当前使用原文摘编，可复制带版本号的上下文供生成式 AI 使用。')+'</div></div>'+
+ '<div class="hint">'+(cat.llm?esc(cat.model)+' · 问题和选中的证据将发送给生成模型，请勿输入隐私信息。':'当前使用原文摘编，可复制带版本号的上下文供生成式 AI 使用。')+'</div></div>'+
  '<div class="metrics">'+[[cat.docs.length,'文献','library'],[cat.versions,'处理版本','versions'],[cat.chunks,'当前片段','chunks'],[cat.total,'历版片段','versions'],[cat.tests,'评测题','eval']].map(([n,l,a])=>link('#'+a,'<strong>'+n+'</strong><span>'+l+'</span>')).join('')+'</div>'+
  '<div class="grid"><div>'+box('试试这些问题',prompts.map((x,i)=>btn('prompt','<i class="thumb t'+[0,3,1][i]+'"></i><span><small>'+['单篇溯源','原料查询','多文献比较'][i]+'</small>'+x+'</span>'+icon('go'),x,'line question')).join(''))+'</div>'+example()+'</div>';
 }

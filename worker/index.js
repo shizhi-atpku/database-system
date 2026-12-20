@@ -2,9 +2,10 @@
 import {api} from '../shared/api.mjs';
 import {assets,metadata,seed} from './bundle.js';
 let ready;
-async function ensureData(DB){
+async function ensureData(DB,hasDeepSeek){
  const {n}=await DB.prepare('select count(*) as n from knowledge_base where kb_id=1').first();
  if(!n)await DB.batch(seed.map(statement=>DB.prepare(statement)));
+ if(hasDeepSeek)await DB.prepare('create table if not exists llm_daily_usage(day text primary key, requests integer not null)').run();
 }
 export default {
  async fetch(request,env){
@@ -16,7 +17,7 @@ export default {
   if(!path.startsWith('/api/'))return new Response('Not found',{status:404});
   if(!env.DB)return Response.json({error:'尚未绑定 DB 数据库'},{status:503});
   try{
-   ready??=ensureData(env.DB).catch(e=>{ready=null;throw e});await ready;
+   ready??=ensureData(env.DB,!!env.DEEPSEEK_API_KEY).catch(e=>{ready=null;throw e});await ready;
    const prep=(s,p)=>p.length?env.DB.prepare(s).bind(...p):env.DB.prepare(s);
    const db={kind:'Cloudflare D1',all:async(s,p=[])=> (await prep(s,p).all()).results,batch:ops=>env.DB.batch(ops.map(([s,p])=>prep(s,p)))};
    return await api(request,db,metadata,env);

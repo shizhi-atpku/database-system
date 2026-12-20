@@ -27,4 +27,28 @@ assert.equal((await(await req('api/evaluate')).json()).length,3);
 assert.equal((await req('api/history',{method:'DELETE',headers:{cookie}})).status,200);
 assert.equal(d.prepare('select count(*) as n from citation').get().n,oldCount);
 assert.deepEqual(d.prepare('pragma foreign_key_check').all(),[]);
+const deepSeekApp=(await import('../dist/server/index.js?deepseek-test')).default;
+const providerEnv={DB,DEEPSEEK_API_KEY:'test-only',AI:{run:()=>{throw Error('Cloudflare AI should not be selected')}}};
+const realFetch=globalThis.fetch;
+let calls=0;
+globalThis.fetch=async(target,init)=>{
+ calls++;
+ assert.equal(target,'https://api.deepseek.com/chat/completions');
+ assert.equal(init.headers.Authorization,'Bearer test-only');
+ const data=JSON.parse(init.body);
+ assert.equal(data.model,'deepseek-flash');
+ assert.deepEqual(data.thinking,{type:'disabled'});
+ return Response.json({choices:[{message:{content:'安徽泾县采用青檀树皮与稻草 [1]。'}}]});
+};
+try{
+ const search=()=>deepSeekApp.fetch(new Request(url+'api/search',post),providerEnv).then(res=>res.json());
+ const generated=await search();
+ assert.equal(generated.type,'模型生成');
+ assert.deepEqual(generated.cites,[34]);
+ d.prepare('update llm_daily_usage set requests=49').run();
+ const reports=await Promise.all([search(),search()]);
+ assert.deepEqual(reports.map(r=>r.type).sort(),['原文摘编（今日生成次数已用完）','模型生成'].sort());
+ assert.equal(calls,2);
+ console.log('PASS DeepSeek 模型选择、引文记录与并发额度上限');
+}finally{globalThis.fetch=realFetch}
 console.log('PASS 已构建 Worker 的页面、资源、数据库初始化、检索、会话、评测和外键检查（本地 SQLite 模拟 D1 接口）');
