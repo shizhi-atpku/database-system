@@ -23,6 +23,17 @@ export async function versions(db,doc,meta=[]){
  }
  return list;
 }
+// D1 新索引按向量输入摘要复用。旧库只读时不建表，也不回填历史片段。
+export async function hasTermPack(db){
+ return db.kind==='Cloudflare D1'&&!!(await db.all("select 1 from sqlite_master where type='table' and name='term_pack'")).length;
+}
+export async function initTermPack(db){
+ if(db.kind==='Cloudflare D1'&&!await hasTermPack(db))await db.all(`create table if not exists term_pack (
+ config_id integer not null, input_digest text not null, weights text not null,
+ primary key(config_id,input_digest),
+ foreign key(config_id,input_digest) references embedding_vector(config_id,input_digest)
+ ) without rowid`);
+}
 export async function stats(db,user,full=true){
  // 个人表仅计本会话和公共样例，匿名用户标识不返回。
  const privateTables=['search_request','search_result','answer','citation'];
@@ -30,24 +41,27 @@ export async function stats(db,user,full=true){
   const scope=privateTables.includes(table)?' where request_id in (select request_id from search_request where user_id=1 or user_id=?)':table==='app_user'?' where user_id=1 or user_id=?':'';
   return '(select count(*) from '+table+scope+') as '+table+'_n';
  });
+ if(await hasTermPack(db))sizes.push('(select count(*) from term_pack) as packed');
  const [n]=await db.all('select '+sizes.join(','),Array(5).fill(user));
  const tables=fields.map(([name,label,cols])=>({name,label,cols,count:+n[name+'_n']}));
- if(!full)return {tables};
+ if(!full)return {tables,packed:n.packed};
  const models=await db.all('select m.*,e.dimension,e.distance_metric,e.query_preprocess,e.doc_preprocess from model_config m left join embedding_config e on m.config_id=e.config_id order by m.config_id');
  const acq=await db.all(`select a.acq_id,a.doc_id,a.first_version_no,a.status,a.fail_reason,a.acquired_at,a.locator,s.name,d.title,g.name as author
  from acquisition a join source s on a.source_id=s.source_id left join document d on d.doc_id=a.doc_id
  left join authorship au on au.doc_id=a.doc_id and au.seq_no=1 left join agent g on g.agent_id=au.agent_id
  order by a.acquired_at desc,a.acq_id desc limit 500`);
- return {models,acq,tables};
+ return {models,acq,tables,packed:n.packed};
 }
 export async function inspect(db,id){
- const [row]=await db.all(`select c.*,v.title,v.locator,v.sources,v.authors,b.status,b.input_digest,e.vec,
+ const [row]=await db.all(`select c.*,v.title,v.locator,v.sources,v.authors,b.status,b.input_digest,b.config_id,e.vec,
  (select group_concat(t.topic_name) from chunk_topic t where t.chunk_id=c.chunk_id) as tags
  from chunk c join v_chunk_citation v on v.chunk_id=c.chunk_id
  left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id in (1,4)
  left join embedding_vector e on e.config_id=b.config_id and e.input_digest=b.input_digest where c.chunk_id=?`,[id]);
  if(!row)return;
- const words=await db.all('select term,term_freq,weight from chunk_keyword where chunk_id=? order by weight desc,term',[id]);
+ const pack=row.input_digest&&await hasTermPack(db)&&(await db.all('select weights from term_pack where config_id=? and input_digest=?',[row.config_id,row.input_digest]))[0];
+ const words=pack?await db.all(`select key as term,value as term_freq,round(1.0*value/sum(value) over(),6) as weight
+ from json_each(?) order by weight desc,term`,[pack.weights]):await db.all('select term,term_freq,weight from chunk_keyword where chunk_id=? order by weight desc,term',[id]);
  return {...row,words,vec:JSON.parse(row.vec||'[]')};
 }
 // 对比实际引用与当前正文，仅向本人和教学样例提供可回放的问题。
@@ -133,11 +147,12 @@ export async function publish(db,input,meta,at,audit){
   write("insert into chunk(chunk_id,doc_id,version_no,seq_no,content,section_path,para_no,char_start,char_end,loc_precision,completeness) values(?,?,?,?,?,?,?,?,?,'精确','完整')",cid,id,no,i+1,s.text,s.heading,i+1,pos,end);pos=end+1;
   write('insert into chunk_topic(chunk_id,topic_name) values(?,?)',cid,category);
   const value=[name,category,s.heading,s.text].join(' '),tokens=terms(value),key=await digest(value);
-  for(const [t,n] of counts(tokens)){
+  if(db.kind!=='Cloudflare D1')for(const [t,n] of counts(tokens)){
    write(ignore+"keyword(lang,term) values('zh',?)",t);
    write("insert into chunk_keyword(chunk_id,lang,term,term_freq,weight) values(?,'zh',?,?,?)",cid,t,n,+(n/tokens.length).toFixed(6));
   }
   write(ignore+'embedding_vector(config_id,input_digest,vec) values(?,?,?)',config,key,JSON.stringify(vector(value,meta)));
+  if(db.kind==='Cloudflare D1')write(ignore+'term_pack(config_id,input_digest,weights) values(?,?,?)',config,key,JSON.stringify(Object.fromEntries(counts(tokens))));
   write("insert into chunk_embedding(chunk_id,config_id,input_digest,status,succeeded_at) values(?,?,?,'成功',?)",cid,config,key,at);
  }
  for(const [sql,rows] of pack){
@@ -145,6 +160,7 @@ export async function publish(db,input,meta,at,audit){
   const query=sql.replace(/ values\((.+)\)$/,(_,v)=>' select '+v.replace(/\?/g,()=>"json_extract(value,'$["+(i++)+"]')")+' from json_each(?)');
   put(query,JSON.stringify(rows));
  }
+ await initTermPack(db);
  await db.batch(ops);
  return {doc:id,version:no,reason};
 }

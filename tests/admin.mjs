@@ -14,12 +14,19 @@ if(sql){
  await upgradeStudies(db,async()=>editionOps(await editionRows(meta,[],undefined,studies),db.kind,true));
 }
 else db.exec('pragma foreign_keys=on;'+read('drizzle/0000_initial.sql'));
+let failWrite=false;
 const DB={prepare(s){
  const stmt=db.prepare(s),wrap=args=>({bind:(...p)=>wrap(p),all:async()=>({results:stmt.all(...args)}),first:async()=>stmt.get(...args),run:()=>stmt.run(...args)});
  return wrap([]);
 },async batch(ops){
  assert(ops.length<50||!db.prepare('select count(*) as n from knowledge_base').get().n,'D1 事务过大');
- db.exec('begin');try{for(const op of ops)op.run();db.exec('commit')}catch(e){db.exec('rollback');throw e}
+ db.exec('begin');try{
+  for(const op of ops){
+   op.run();
+   if(failWrite)throw Error('D1_ERROR',{cause:Error("Your account has exceeded D1's free tier daily row write limit.")});
+  }
+  db.exec('commit')
+ }catch(e){db.exec('rollback');throw e}
 }};
 const origin='https://test.invalid',jar={};
 async function call(path,data,expected=200,cookies=jar,from=origin){
@@ -77,7 +84,18 @@ for(const [t,pk,fields] of [['source','source_id',{name:'测试来源',source_ty
 const other={};
 const newDevice=(await call('admin/device',{},200,other)).id;
 const allow={entity:'admin_device',action:'add',key:newDevice,values:{label:'第二台设备'},note};
+if(!sql){
+ failWrite=true;
+ const denied=await call('admin/row',allow,429);
+ assert.equal(denied.code,'D1_DAILY_LIMIT');
+ assert.match(denied.error,/写入额度已用完.*北京时间.*08:00/);
+ assert.match(denied.resetAt,/T00:00:00.000Z$/);
+ assert(!(await call('admin/rows?table=admin_device')).rows.some(x=>x.device_id===newDevice));
+ assert.equal((await call('admin/log?entity=admin_device')).rows.length,0);
+ failWrite=false;
+}
 await call('admin/row',allow);await call('admin/login',{},200,other);
+assert.equal((await call('admin/log?entity=admin_device')).rows.filter(x=>x.record_key===newDevice).length,1);
 assert((await call('catalog',null,200,other)).admin);
 const list=await call('admin/rows?table=admin_device');
 await call('admin/row',{...allow,action:'delete',before:list.rows.find(r=>r.device_id===newDevice)});

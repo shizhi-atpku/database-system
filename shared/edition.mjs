@@ -1,5 +1,5 @@
 import {terms,counts,vector} from './search.mjs';
-import {digest} from './records.mjs';
+import {digest,initTermPack} from './records.mjs';
 
 // 只给未被改写的底稿追加版本。保留原有引用、分段和向量。
 export async function editionRows(docs,questions,include=()=>true,studies=null){
@@ -72,12 +72,18 @@ export async function editionRows(docs,questions,include=()=>true,studies=null){
 
 export function editionOps(tables,kind,managed){
  const ops=[],mysql=kind==='MySQL';
+ if(kind==='Cloudflare D1'){
+  const weights=new Map(tables.chunk.rows.map(([id])=>[id,Object.create(null)]));
+  for(const [id,,term,n] of tables.chunk_keyword.rows)weights.get(id)[term]=n;
+  const rows=tables.chunk_embedding.rows.map(([id,config,key])=>[config,key,JSON.stringify(weights.get(id))]);
+  tables={...tables,keyword:null,chunk_keyword:null,term_pack:{cols:'config_id,input_digest,weights',rows}};
+ }
  const ids=tables.doc_version.rows.filter(r=>r[1]===4).map(r=>r[0]);
  if(ids.length)ops.push(['update doc_version set valid_to=? where version_no=3 and valid_to is null and doc_id in ('+ids.map(()=>'?')+')',[tables.doc_version.rows[0][8],...ids]]);
- for(const name of ['model_config','embedding_config','source','document','authorship','doc_topic','source_file','doc_version','acquisition','chunk','chunk_topic','keyword','chunk_keyword','embedding_vector','chunk_embedding','test_question','relevance_label','admin_log']){
+ for(const name of ['model_config','embedding_config','source','document','authorship','doc_topic','source_file','doc_version','acquisition','chunk','chunk_topic','keyword','chunk_keyword','embedding_vector','term_pack','chunk_embedding','test_question','relevance_label','admin_log']){
   if(!tables[name]||name==='admin_log'&&!managed)continue;
-  const {cols,rows}=tables[name],prefix=(['keyword','embedding_vector'].includes(name)?(mysql?'insert ignore into ':'insert or ignore into '):'insert into ')+name+'('+cols+') ';
-  const step=kind==='Cloudflare D1'?({chunk:320,chunk_keyword:2350,embedding_vector:245}[name]||2100):mysql?750:64;
+  const {cols,rows}=tables[name],prefix=(['keyword','embedding_vector','term_pack'].includes(name)?(mysql?'insert ignore into ':'insert or ignore into '):'insert into ')+name+'('+cols+') ';
+  const step=kind==='Cloudflare D1'?({chunk:320,term_pack:90,embedding_vector:245}[name]||2100):mysql?750:64;
   for(let i=0;i<rows.length;i+=step){
    const batch=rows.slice(i,i+step);
    if(kind==='Cloudflare D1'){
@@ -107,6 +113,7 @@ export async function upgradeStudies(db,build){
 }
 
 async function appendBatch(db,ops,done){
+ await initTermPack(db);
  const utc=new Date().toISOString().slice(0,19).replace('T',' ');
  const batch=ops.map(([s,p])=>[s,p.map(v=>typeof v==='string'?v.replaceAll('__EDITION_TIME__',utc):v)]);
  try{await db.batch(batch)}catch(e){if(!await done())throw e}

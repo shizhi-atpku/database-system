@@ -57,3 +57,15 @@ try{
  console.log('PASS DeepSeek 模型选择、引文记录与并发额度上限');
 }finally{globalThis.fetch=realFetch}
 console.log('PASS 已构建 Worker 的页面、资源、数据库初始化、检索、会话、评测和外键检查（本地 SQLite 模拟 D1 接口）');
+
+const fail=message=>app.fetch(new Request(url+'api/health'),{DB:{prepare(){throw Error('D1_ERROR: '+message)}}});
+const limited=await fail("Your account has exceeded D1's free tier daily row read limit.");
+assert.equal(limited.status,429);
+assert(+limited.headers.get('Retry-After')>0&&+limited.headers.get('Retry-After')<=86400);
+assert.match((await limited.json()).error,/读取额度已用完.*08:00/);
+for(const msg of ['Exceeded maximum account storage limit','Too many SQL variables','SQLITE_BUSY']){
+ const response=await fail(msg);
+ assert.equal(response.status,503);
+ assert.equal((await response.json()).error,'数据库暂不可用，请稍后重试');
+}
+console.log('PASS 日读取额度、重试时间与其他故障分开处理');

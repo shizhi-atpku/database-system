@@ -46,4 +46,8 @@ for class projects
 
 线上优先使用服务端密钥 DEEPSEEK_API_KEY 接入 DeepSeek Flash，北京时间每日全站最多调用 50 次。后端也可使用 Workers AI，或通过服务端环境变量 LLM_URL、LLM_KEY、LLM_MODEL 连接兼容的 HTTPS 聊天补全接口。配置外部模型后，问题与选中证据会发送给模型。无模型、接口不可用或引用编号校验失败时，页面明确显示原文摘编。检索用领域概念向量，当前为 92 维，教学快照保留原有 78 维。模型回答仍需对照原文核实。
 
+D1 的新文献和新版本把每段完整的词频保存在辅助表 `term_pack`，按编码配置和输入摘要复用。旧片段继续读取 `chunk_keyword`。首次写入新版本时自动创建辅助表，无需重导旧库。原有 25 张业务表、MySQL 和离线版的逐词存储保持不变。数据表页单列复用索引的份数。运行 `node tests/term-pack.mjs` 可比较两种存储的词频、检索结果和实际插入记录数。
+
+D1 每日读写额度耗尽时，接口返回 HTTP 429、`D1_DAILY_LIMIT`、UTC 重置时刻 `resetAt` 和 `Retry-After` 秒数。按[平台计费说明](https://developers.cloudflare.com/d1/platform/pricing/)在北京时间每天 08:00 重置。管理员新增与审计在同一事务中完成，失败后核对设备列表，再于重置后重试。
+
 [技术文档与测试结果](docs/系统技术文档.md)　[数据库设计与字段字典](docs/数据库设计.md)　[全库 ER 图](docs/ER.svg)　[原始 SQL 修改对照](sql/changes.diff)　[sql.js 许可](vendor/LICENSE.txt)

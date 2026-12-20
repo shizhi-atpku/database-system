@@ -46,12 +46,12 @@ async function call(path,data,method){
  const opt={method:method||(data?'POST':'GET'),headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined};
  const res=await (window.localRequest||fetch)('/api/'+path,opt);
  const obj=await res.json().catch(()=>({error:'服务响应异常，请重试'}));
- if((res.status===401||res.status===403&&['versions','chunk','evaluate'].includes(path.split('?')[0]))&&cat?.admin){cat.admin='';cat.editable=false;modal.close();goto('admin')}
+ if((res.status===401||res.status===403&&['versions','chunk','evaluate'].includes(path.split('?')[0]))&&cat?.admin){cat.admin='';cat.editable=false;modal.close();goto('admin');throw Error('管理员登录已失效，请重新登录。')}
  if(!res.ok||obj.error)throw Error(obj.error||'暂时无法读取数据库');
  return obj;
 }
 let to;
-function toast(t){$('toast').textContent=t;clearTimeout(to);to=setTimeout(()=>$('toast').textContent='',3200)}
+function toast(t){$('toast').textContent=t;clearTimeout(to);to=setTimeout(()=>$('toast').textContent='',t.includes('额度已用完')?9000:3200)}
 function pop(h,c){modal.innerHTML='<div class="bar"><h2>'+esc(h)+'</h2>'+btn('close','×','','close')+'</div>'+c;if(!modal.open)modal.showModal();modal.scrollTop=0}
 function goto(s){modal.close();if(location.hash==='#'+s)route();else location.hash=s}
 function example(){
@@ -217,7 +217,7 @@ function statsPage(k,s){
  box('生成服务',badge(cat.llm?'已配置模型':'原文摘编')+'<p>'+esc(cat.model||'当前未配置生成模型。可在问答页复制包含资料版本和偏移量的 JSON，交给生成式 AI。')+'</p><p>混合检索通过倒数排名融合两路候选，每路取 20 项，融合参数为 60。扩充版按问题中的项目、地点、尺度与章节词匹配调整次序，名录段只参与相关问题的混合检索。</p>')+'</div>'+
  box('模型配置',tbl('配置|模型|用途|修订|距离度量',s.models.map(m=>[m.config_id,esc(m.model_name),esc(m.purpose),esc(m.revision),esc(m.distance_metric||'—')])))+
  box('给生成式 AI 的检索接口','<p>向服务端提交问题，返回带文献、版本、片段及原文位置的上下文。此接口不会写入回答历史。</p><pre>POST /api/context\nContent-Type: application/json\n\n{"q":"宣纸的原料有哪些？","mode":"混合","top":6}</pre>'+btn('sample','试运行接口'));
- return title('数据表','用户相关数据仅统计公共示例与本会话。')+
+ return title('数据表','用户相关数据仅统计公共示例与本会话。'+(s.packed?'另有 '+s.packed+' 份按内容复用的词频索引，未计入下方逐词记录。':''))+
  box('实体关系图','<div id="relation">'+relationView('doc_version')+'</div>',sel('entity',s.tables.map(t=>[t.name,t.label]),'doc_version','查看实体'))+
  sectionHeading('全部业务表')+'<div class="cards schema">'+s.tables.map((t,i)=>btn('table','<span>'+esc(t.label)+'<small>'+t.name+' · '+t.cols.length+' 个字段</small></span><b>'+t.count+'</b>',i,'line')).join('')+'</div>';
 }

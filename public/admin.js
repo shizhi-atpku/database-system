@@ -94,7 +94,10 @@ async function manageSubmit(f){
    cat=await call('catalog');goto(p.removed?'admin/trash':'versions/'+p.doc);toast(p.removed?'已移入回收站，操作已记录':'已恢复为 v'+p.version);return;
   }
   await call('admin/row',{...rowDraft,key:rowDraft.key||values.key,values,note:values.note});
-  cat=await call('catalog');goto('admin/'+rowDraft.entity);toast('数据已保存，操作已记录');
+  if(rowDraft.entity!=='admin_device'){
+   try{cat=await call('catalog')}catch(e){modal.close();toast('数据已保存，刷新失败。'+e.message);return}
+  }
+  goto('admin/'+rowDraft.entity);toast('数据已保存，操作已记录');
  }catch(e){if(f.id==='login')$('loginError').textContent=e.message;else throw e}
  finally{b.disabled=false}
 }
