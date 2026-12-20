@@ -43,6 +43,11 @@ const bucket='yiji-114-v2',init=async()=>{
    try{for(const [s,p] of ops)sqlDb.run(s,p);sqlDb.run('commit')}catch(e){sqlDb.run('rollback');throw e}
    await save();
  }};
+ await load();
+ await upgradeEdition(db,async include=>{
+  const [edition,questions]=/*__EDITION__*/null||await Promise.all(['edition','questions'].map(k=>fetch('./data/'+k+'.json').then(r=>r.json())));
+  return editionOps(await editionRows(edition,questions,include),db.kind,false);
+ });
  return async (path,opt)=>{
   await load();
   return api(new Request('https://browser.local'+path,opt),db,metadata,{BROWSER_TOKEN:token,ALLOW_EDIT:'1'});

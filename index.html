@@ -7,9 +7,8 @@
 <link rel="icon" href="./public/icon.svg"><link rel="stylesheet" href="./public/style.css">
 </head>
 <body>
-<aside><a class="brand" href="#home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect x="1" y="1" rx="9" width="46" height="46" fill="#a5402d"/><g fill="none" stroke="#fff8e9" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"><path d="M7 20Q17 18 24 9Q31 18 41 20Q24 24 7 20ZM11 25H37M11 37H37M14 25V36M20 25V36M28 25V36M34 25V36M24 7V11M9 40H39"/></g></svg><span>遗迹智库</span></a><small class="descriptor">生成式 AI 知识库</small><nav id="nav" aria-label="工作区"></nav><div id="status"></div></aside>
-<div class="workspace"><header><div id="crumb"></div><div id="toolbar"></div></header>
-<main id="main"><p class="loading">正在打开知识库…</p></main></div>
+<header class="mast"><div class="mastInside"><a class="brand" href="#home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect x="1" y="1" rx="9" width="46" height="46" fill="#a5402d"/><g fill="none" stroke="#fff8e9" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"><path d="M7 20Q17 18 24 9Q31 18 41 20Q24 24 7 20ZM11 25H37M11 37H37M14 25V36M20 25V36M28 25V36M34 25V36M24 7V11M9 40H39"/></g></svg><span>遗迹智库</span></a><nav id="nav" aria-label="主导航"></nav><div id="toolbar"></div></div></header>
+<div class="workspace"><main id="main"><p class="loading">正在打开知识库…</p></main></div><footer><div><span>遗迹智库</span><span id="status"></span></div></footer>
 <dialog id="modal"></dialog><div id="toast" role="status"></div>
 
 <script src="./vendor/sql-wasm.js"></script><script>(function(){
@@ -56,10 +55,13 @@ const concepts=[
 '祭祀 祭坛 陵墓 墓地 王陵 贵族墓 礼制 祭天 墓葬',
 '材料 原料 树皮 稻草 纸浆'
 ].map(t=>t.split(' '));
-const indexOf=(docs)=>[...docs.map(d=>[d.name,...d.aliases.split(' ')]),...concepts];
+const indexOf=docs=>{
+  const names=docs.map(d=>[d.name,...d.aliases.split(' ')]);
+  return [...names.slice(0,36),...concepts,...names.slice(36)];
+};
 function vector(s,docs){
   s=s.toLowerCase();
-  const v=indexOf(docs).map((list,i)=>list.some(w=>s.includes(w))?(i<docs.length?2.25:1):0);
+  const v=indexOf(docs).map((list,i)=>list.some(w=>s.includes(w))?(i<Math.min(36,docs.length)||i>=36+concepts.length?2.25:1):0);
   const n=Math.hypot(...v)||1;
   return v.map(x=>Number((x/n).toFixed(6)));
 }
@@ -72,8 +74,23 @@ function terms(s){
   return a;
 }
 function counts(tokens){const m=new Map;for(const t of tokens)m.set(t,(m.get(t)||0)+1);return m}
+function subjects(q,docs){
+ const matches=[];
+ for(const d of docs)for(const word of [d.name,...d.aliases.split(' ')])if(word&&q.includes(word))matches.push({id:d.id,word});
+ return [...new Set(matches.filter(m=>!matches.some(t=>t.word!==m.word&&t.word.includes(m.word))).map(m=>m.id))];
+}
 function search(q,rows,docs,mode='混合',category='',top=6){
-  const query=[...new Set(terms(q))],v=vector(q,docs), cand=rows.filter(x=>!category||x.category===category);
+  const expanded=docs.length>=50,hybrid=expanded&&mode==='混合',named=hybrid?subjects(q,docs):[];
+  const registry=/名录|列入|列为|入选|申遗|编号|档案号|收录|入遗|成为.{0,4}遗产|哪.{0,3}年.*非遗/.test(q);
+  const query=[...new Set(terms(q))],v=vector(q,docs);
+  const cand=rows.filter(x=>(!category||x.category===category)&&(!hybrid||registry||x.heading!=='名录记录'));
+  const focus=new Map(),locations=new Set();
+  if(hybrid&&named.length)for(const d of docs.filter(x=>named.includes(x.id))){
+    const words=[d.name,...d.aliases.split(' ')].sort((a,b)=>b.length-a.length);
+    const rest=words.reduce((s,w)=>s.replaceAll(w,' '),q);
+    if(/哪里|哪儿|在哪|何处|位置|地理|哪座城市|哪个省|流传地区|分布地区/.test(rest)&&!/名录|汇[合流]|交汇|发源|起源|多长|全长/.test(rest))locations.add(d.locationChunk);
+    focus.set(d.id,[...new Set(terms(rest))]);
+  }
   const N=cand.length||1,avg=cand.reduce((n,x)=>n+x.length,0)/N||1;
   const idf=query.map(t=>Math.log(1+(N-cand.filter(r=>r.tf[t]).length+0.5)/(cand.filter(r=>r.tf[t]).length+0.5)));
   const data=cand.map(r=>{
@@ -83,16 +100,35 @@ function search(q,rows,docs,mode='混合',category='',top=6){
       kw+=idf[i]*f*2.2/(f+1.2*(0.25+0.75*r.length/avg));
     }
     const sim=Math.max(0,Math.min(1,v.reduce((a,n,i)=>a+n*(r.vec[i]||0),0)));
-    return {chunkId:r.id,docId:r.docId,kw,sim,kwRank:null,vecRank:null};
+    let boost=0;
+    if(focus.has(r.docId)){
+      const text=r.heading+' '+r.text;
+      const exact=focus.get(r.docId).reduce((n,w)=>n+(text.includes(w)?1:0)+(r.heading.includes(w)?1:0),0);
+      boost=Math.min(5,exact)*0.00053;
+      if(/国家|哪几国|哪三国|跨国/.test(q)&&/跨国|三国|两国/.test(text))boost+=0.002;
+      if(/多少|几件|几座/.test(q)&&/万件|余件|千件|[0-9]+座|多座/.test(text))boost+=0.001;
+      if(locations.has(r.id))boost+=0.006;
+      if(registry&&r.heading==='名录记录')boost+=0.005;
+      if(/多长|长度|全长|多高|高度|高多少|多少米/.test(q)&&/(通高|全长|高约|高达|长度|米高|身高)/.test(text))boost+=0.003;
+      if(/哪[儿里]|何处|位置|地理|在哪|哪[省市]|哪座城市/.test(q)&&/位置|位于|地处|坐落|分布在|发源于|地理|选址|方位/.test(text))boost+=0.0016;
+      if(/发源|起源/.test(q)&&/发源|起源|起于|始于/.test(text))boost+=0.002;
+      if(/汇[合流]|交汇|三江/.test(q)&&/汇[合流]/.test(text))boost+=0.002;
+      if(/哪.{1,2}个?区|哪几部分|哪几个部分|由哪些部分/.test(q)&&/部分|片区|区域/.test(text))boost+=0.002;
+    }
+    return {chunkId:r.id,docId:r.docId,kw,sim,kwRank:null,vecRank:null,boost};
   });
   const order=(field,rank,lo)=>data.filter(d=>d[field]>lo).sort((a,b)=>b[field]-a[field]||a.chunkId-b.chunkId).slice(0,20).forEach((r,i)=>r[rank]=i+1);
   if(mode!=='语义')order('kw','kwRank',0);
   if(mode!=='关键词')order('sim','vecRank',0.18);
   const rrf=k=>k?1/(60+k):0;
-  const result=data.filter(x=>x.kwRank||x.vecRank).map(x=>({...x,score:mode==='混合'?rrf(x.kwRank)+rrf(x.vecRank):mode==='语义'?x.sim:x.kw}))
+  const result=data.filter(x=>x.kwRank||x.vecRank).map(x=>({...x,score:mode==='混合'?rrf(x.kwRank)+rrf(x.vecRank)+x.boost:mode==='语义'?x.sim:x.kw}))
     .sort((a,b)=>b.score-a.score||(a.kwRank||99)-(b.kwRank||99)||a.chunkId-b.chunkId)
-    .slice(0,top).map((x,i)=>({...x,rank:i+1}));
-  return result;
+  // 并列提及不同项目时，优先为每项留一条证据。
+  if(named.length>1){
+    const first=new Set(named.map(id=>result.find(x=>x.docId===id)).filter(Boolean));
+    result.sort((a,b)=>Number(first.has(b))-Number(first.has(a)));
+  }
+  return result.slice(0,top).map((x,i)=>({...x,rank:i+1}));
 }
 function evaluate(tests,rows,docs){
   return modes.map(mode=>{
@@ -117,7 +153,7 @@ async function versions(db,doc,meta=[]){
    c.chunk_id,c.seq_no,c.section_path,c.content,c.char_start,c.char_end,b.input_digest,b.status as encoding
    from doc_version v join document d on d.doc_id=v.doc_id
    left join chunk c on c.doc_id=v.doc_id and c.version_no=v.version_no
-   left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id=1
+   left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id in (1,4)
    where v.doc_id=? and d.kb_id=1 order by v.version_no desc,c.seq_no`,[doc]);
  const list=[];
  for(const x of r){
@@ -154,7 +190,7 @@ async function inspect(db,id){
  const [row]=await db.all(`select c.*,v.title,v.locator,v.sources,v.authors,b.status,b.input_digest,e.vec,
  (select group_concat(t.topic_name) from chunk_topic t where t.chunk_id=c.chunk_id) as tags
  from chunk c join v_chunk_citation v on v.chunk_id=c.chunk_id
- left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id=1
+ left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id in (1,4)
  left join embedding_vector e on e.config_id=b.config_id and e.input_digest=b.input_digest where c.chunk_id=?`,[id]);
  if(!row)return;
  const words=await db.all('select term,term_freq,weight from chunk_keyword where chunk_id=? order by weight desc,term',[id]);
@@ -222,6 +258,7 @@ async function publish(db,input,meta,at,audit){
   if(!pack.has(s))pack.set(s,[]);
   pack.get(s).push(p);
  }
+ const config=meta.length>=50?4:1;
  let pos=0;
  for(const [i,s] of sections.entries()){
   const cid=makeId(),end=pos+[...s.text].length;
@@ -232,8 +269,8 @@ async function publish(db,input,meta,at,audit){
    write(ignore+"keyword(lang,term) values('zh',?)",t);
    write("insert into chunk_keyword(chunk_id,lang,term,term_freq,weight) values(?,'zh',?,?,?)",cid,t,n,+(n/tokens.length).toFixed(6));
   }
-  write(ignore+'embedding_vector(config_id,input_digest,vec) values(1,?,?)',key,JSON.stringify(vector(value,meta)));
-  write("insert into chunk_embedding(chunk_id,config_id,input_digest,status,succeeded_at) values(?,1,?,'成功',?)",cid,key,at);
+  write(ignore+'embedding_vector(config_id,input_digest,vec) values(?,?,?)',config,key,JSON.stringify(vector(value,meta)));
+  write("insert into chunk_embedding(chunk_id,config_id,input_digest,status,succeeded_at) values(?,?,?,'成功',?)",cid,config,key,at);
  }
  for(const [sql,rows] of pack){
   let i=0;
@@ -242,6 +279,96 @@ async function publish(db,input,meta,at,audit){
  }
  await db.batch(ops);
  return {doc:id,version:no,reason};
+}
+
+
+
+
+// 只给未被改写的底稿追加版本。保留原有引用、分段和向量。
+async function editionRows(docs,questions,include=()=>true){
+ const tables={},words=new Set(),labels=new Map(),at='__EDITION_TIME__';
+ function add(table,cols,...values){
+  tables[table]??={cols,rows:[]};
+  tables[table].rows.push(values);
+ }
+ add('model_config','config_id,model_name,revision,purpose',4,'中文领域概念向量','2.1','嵌入');
+ add('embedding_config','config_id,dimension,distance_metric,query_preprocess,doc_preprocess',4,vector('',docs).length,'cosine','同义概念匹配、归一化','保留原始维度，追加十四个遗产项目');
+ for(const d of docs){
+  const {id,name,title,category,sections,source,year,extra,test}=d;
+  if(!include(id))continue;
+  const fresh=id>36,no=fresh?1:4,file='edition.json#doc-'+id,hash=await digest(sections.map(s=>s.text).join('\n'));
+  const note=fresh?'首次收录，补入地理、沿革和名录依据':'增补地理背景、历史细节和名录记录'+(id===29?'，移除来源内不一致的海拔值':id===35?'，统一谷口高坝名称':id===19?'，补充北京市文物局的建造时间资料':'');
+  if(fresh){
+   add('document','doc_id,kb_id,title,category,pub_date,std_identifier',id,1,title,category,'2026-12','YJ-'+String(id).padStart(3,'0'));
+   add('authorship','doc_id,agent_id,role,seq_no',id,1,'编写',1);
+   add('doc_topic','doc_id,topic_name',id,category);
+  }
+  add('source_file','file_uri,file_digest',file,hash);
+  add('doc_version','doc_id,version_no,file_uri,text_uri,text_digest,parse_config,change_reason,status,valid_from',id,no,file,file,hash,JSON.stringify({title,category,note,split:'section',offset:'codepoint',year,extra}),fresh?'首次导入':'原件更新','成功',at);
+  const acq=(n,src,url)=>add('acquisition','acq_id,source_id,doc_id,first_version_no,locator,acquired_at,status',n+id,src,id,no,url,at,'成功');
+  acq(10000,source.includes('ich.unesco')?2:1,source);
+  if(extra){
+   const src=id===14?4:id===46?5:6;
+   add('source','source_id,name,source_type,entry_url',src,extra[0].split(' · ')[0],'公开网页',new URL(extra[1]).origin+'/');
+   acq(11000,src,extra[1]);
+  }
+  let off=0;
+  for(const [i,s] of sections.entries()){
+   const end=off+[...s.text].length;
+   add('chunk','chunk_id,doc_id,version_no,seq_no,content,section_path,para_no,char_start,char_end,loc_precision,completeness',s.id,id,no,i+1,s.text,s.heading,i+1,off,end,'精确','完整');
+   add('chunk_topic','chunk_id,topic_name',s.id,category);
+   off=end+1;
+   const value=[name,category,s.heading,s.text].join(' '),tokens=terms(value),key=await digest(value);
+   for(const [term,f] of counts(tokens)){
+    if(!words.has(term)){words.add(term);add('keyword','lang,term','zh',term)}
+    add('chunk_keyword','chunk_id,lang,term,term_freq,weight',s.id,'zh',term,f,+(f/tokens.length).toFixed(6));
+   }
+   add('embedding_vector','config_id,input_digest,vec',4,key,JSON.stringify(vector(value,docs)));
+   add('chunk_embedding','chunk_id,config_id,input_digest,status,succeeded_at',s.id,4,key,'成功',at);
+   if(!fresh&&i<3)labels.set((id-1)*3+i+1,s.id);
+  }
+  if(test){
+   add('test_question','question_id,question_text,note,created_at',id+64,test[0],'扩充文献的示例标注',at);
+   add('relevance_label','question_id,chunk_id,grade,labeled_at',id+64,sections[test[1]-1].id,3,at);
+  }
+  const state=version=>JSON.stringify({title,category,status:'在库',version});
+  add('admin_log','actor,at_utc,operation,entity,record_key,revision,reason,before_json,after_json','资料编校',at,fresh?'新增文献':'修改文献','document',String(id),1,note,fresh?'null':state(3),state(no));
+ }
+ for(const [k,[,ids]] of questions.entries())for(const id of ids)if(labels.has(id))add('relevance_label','question_id,chunk_id,grade,labeled_at',k+1,labels.get(id),3,at);
+ return tables;
+}
+
+function editionOps(tables,kind,managed){
+ const ops=[],mysql=kind==='MySQL';
+ const ids=tables.doc_version.rows.filter(r=>r[1]===4).map(r=>r[0]);
+ if(ids.length)ops.push(['update doc_version set valid_to=? where version_no=3 and valid_to is null and doc_id in ('+ids.map(()=>'?')+')',[tables.doc_version.rows[0][8],...ids]]);
+ for(const name of ['model_config','embedding_config','source','document','authorship','doc_topic','source_file','doc_version','acquisition','chunk','chunk_topic','keyword','chunk_keyword','embedding_vector','chunk_embedding','test_question','relevance_label','admin_log']){
+  if(!tables[name]||name==='admin_log'&&!managed)continue;
+  const {cols,rows}=tables[name],prefix=(name==='keyword'?(mysql?'insert ignore into ':'insert or ignore into '):'insert into ')+name+'('+cols+') ';
+  const step=kind==='Cloudflare D1'?2100:mysql?750:64;
+  for(let i=0;i<rows.length;i+=step){
+   const batch=rows.slice(i,i+step);
+   if(kind==='Cloudflare D1'){
+    const expr=cols.split(',').map((_,j)=>"json_extract(value,'$["+j+"]')");
+    ops.push([prefix+'select '+expr+' from json_each(?)',[JSON.stringify(batch)]]);
+   }else{
+    const row='('+batch[0].map(()=>'?').join(',')+')';
+    ops.push([prefix+'values '+batch.map(()=>row).join(','),batch.flat()]);
+   }
+  }
+ }
+ return ops;
+}
+
+async function upgradeEdition(db,build){
+ const done=async()=>(await db.all("select config_id from model_config where config_id=4 and revision='2.1'")).length;
+ if(await done())return;
+ const original=await db.all("select d.doc_id from document d join doc_version v on d.doc_id=v.doc_id where d.doc_id between 1 and 36 and d.mgmt_status='在库' and v.version_no=3 and v.valid_to is null and v.file_uri like 'catalog.json#doc-%'");
+ const eligible=new Set(original.map(r=>+r.doc_id));
+ const ops=await build(id=>id>36||eligible.has(id),eligible.size===36);
+ const utc=new Date().toISOString().slice(0,19).replace('T',' ');
+ const batch=ops.map(([s,p])=>[s,p.map(v=>typeof v==='string'?v.replaceAll('__EDITION_TIME__',utc):v)]);
+ try{await db.batch(batch)}catch(e){if(!await done())throw e}
 }
 
 
@@ -433,7 +560,7 @@ const sql={
  join document d on d.doc_id=c.doc_id
  join doc_version vv on vv.doc_id=c.doc_id and vv.version_no=c.version_no
  join v_chunk_citation v on v.chunk_id=c.chunk_id
- left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id=1 and b.status='成功'
+ left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id in (1,4) and b.status='成功'
  left join embedding_vector e on e.config_id=b.config_id and e.input_digest=b.input_digest
  where d.kb_id=1 and vv.status='成功' order by d.doc_id,c.seq_no`,
 
@@ -449,15 +576,16 @@ async function readCorpus(db,metadata,snapshot=0){
  const aggregate=db.kind==='MySQL'?'json_objectagg':'json_group_object';
  const q=sql.chunks.replace(' e.vec',' e.vec,(select '+aggregate+'(k.term,k.term_freq) from chunk_keyword k where k.chunk_id=c.chunk_id) as weights');
  const [chunks,labels]=await Promise.all([db.all(scope(q),params),db.all(sql.questions)]);
- const qMap=new Map(),seen=new Map();
+ const qMap=new Map(),seen=new Map(),active=new Set(chunks.map(c=>+c.chunk_id));
  for(const t of labels){
+   if(!active.has(+t.chunk_id))continue;
    if(!qMap.has(+t.question_id))qMap.set(+t.question_id,{id:+t.question_id,q:t.question_text,ids:[]});
    qMap.get(+t.question_id).ids.push(+t.chunk_id);
  }
  const rows=chunks.map(c=>{
    const id=+c.chunk_id,docId=+c.doc_id,tf=JSON.parse(c.weights||'{}'),meta=metadata.find(d=>d.id===docId);
    if(snapshot){const cfg=JSON.parse(c.parse_config||'{}');c.title=cfg.title||meta?.title||c.title;c.category=cfg.category||meta?.category||c.category}
-   if(!seen.has(docId))seen.set(docId,{id:docId,name:c.title.split(' · ')[0],title:c.title,place:meta?.place||'',category:c.category,source:c.url,origin:c.sources,author:c.authors,version:+c.version_no,date:c.pub_date,sections:[]});
+   if(!seen.has(docId))seen.set(docId,{id:docId,name:c.title.split(' · ')[0],title:c.title,place:meta?.place||'',extra:JSON.parse(c.parse_config||'{}').extra,category:c.category,source:c.url,origin:c.sources,author:c.authors,version:+c.version_no,date:c.pub_date,sections:[]});
    const s={id,docId,category:c.category,heading:c.section_path,text:c.content,loc:c.locator,seq:+c.seq_no,version:+c.version_no,start:+c.char_start,end:+c.char_end};
    seen.get(docId).sections.push(s);
    return {...s,tf,length:Object.values(tf).reduce((a,b)=>a+b,0),vec:typeof c.vec==='string'?JSON.parse(c.vec):c.vec||[]};
@@ -465,7 +593,7 @@ async function readCorpus(db,metadata,snapshot=0){
  return {rows,docs:[...seen.values()],tests:[...qMap.values()]};
 }
 function chooseEvidence(q,hits,corpus,metadata){
- const {rows}=corpus, v=metadata.filter(d=>[d.name,...d.aliases.split(' ')].some(t=>q.includes(t))).map(d=>d.id);
+ const {rows}=corpus, v=subjects(q,metadata);
  const relevant=hits.filter(h=>!v.length||v.includes(h.docId)||!metadata.some(m=>m.id===h.docId)&&h.kw>5);
  if(!relevant.length||(!v.length&&relevant[0].kw<2.3&&relevant[0].sim<0.43))return [];
  const selected=[],used=new Set();
@@ -571,7 +699,7 @@ async function api(req,db,metadata,env={}){
  }
  if(path==='/api/catalog'&&method==='GET'){
     const c=await readCorpus(db,metadata);
-    const [n]=await db.all('select (select count(*) from doc_version) as n,(select count(*) from chunk) as fragments,(select dimension from embedding_config where config_id=1) as dim');
+    const [n]=await db.all('select (select count(*) from doc_version) as n,(select count(*) from chunk) as fragments,(select max(dimension) from embedding_config where config_id in (1,4)) as dim');
     const topics=(await db.all('select topic_name from topic order by topic_name')).map(x=>x.topic_name);
     return json({managed:!!managed,admin:admin?.label||'',editable,model:modelOf(env),groups:topics,versions:+n.n,total:+n.fragments,dim:+n.dim,docs:c.docs,tests:c.tests.length,chunks:c.rows.length,db:db.kind,llm:!!modelOf(env)},200,user.headers);
  }
@@ -609,7 +737,8 @@ async function api(req,db,metadata,env={}){
  const start=Date.now(),time=dateString(),rid=makeId();
  const [c,acc]=await Promise.all([readCorpus(db,metadata,snapshot),db.all("select display_name,account_status from app_user where user_id=?",[user.id])]);
  if(acc.length&&(acc[0].display_name!==user.name||acc[0].account_status!=='正常'))return out('当前会话不可用',403);
- const hits=search(q,c.rows,metadata,mode,category,top),ev=chooseEvidence(q,hits,c,metadata);
+ const index=snapshot?metadata.slice(0,36):metadata;
+ const hits=search(q,c.rows,index,mode,category,top),ev=chooseEvidence(q,hits,c,index);
  if(path==='/api/context'){
   return json({question:q,mode,snapshot,context:ev.map((e,i)=>{const d=c.docs.find(d=>d.id===e.docId);return {number:i+1,document:d.title,docId:d.id,version:e.version,chunkId:e.id,source:d.source,heading:e.heading,text:e.text,start:e.start,end:e.end}})},200,user.headers);
  }
@@ -617,7 +746,7 @@ async function api(req,db,metadata,env={}){
  const test=c.tests.find(t=>t.q===q),ops=[];
  if(!acc.length)ops.push([db.kind==='MySQL'?'insert ignore into app_user(user_id,display_name) values(?,?)':'insert or ignore into app_user(user_id,display_name) values(?,?)',owner]);
  ops.push([`insert into search_request(request_id,user_id,kb_id,embed_config_id,question_id,query_text,search_mode,filters,tokenizer_config,channel_k,rrf_k,top_n,exec_status,requested_at,elapsed_ms)
- values(?,?,1,?,?,?,?,?,'中文双字词',20,?,?,'成功',?,?)`,[rid,user.id,mode==='关键词'?null:1,test?.id??null,q,mode,JSON.stringify({category,snapshot}),mode==='混合'?60:null,top,time,ms]]);
+ values(?,?,1,?,?,?,?,?,'中文双字词',20,?,?,'成功',?,?)`,[rid,user.id,mode==='关键词'?null:index.length>=50?4:1,test?.id??null,q,mode,JSON.stringify({category,snapshot}),mode==='混合'?60:null,top,time,ms]]);
  const cites=ans.ev.map(e=>e.id);
  for(const h of hits)ops.push([`insert into search_result(request_id,chunk_id,kw_rank,vec_rank,kw_score,vec_distance,final_rank,in_context,origin)
  values(?,?,?,?,?,?,?,?,'检索命中')`,[rid,h.chunkId,h.kwRank,h.vecRank,h.kwRank?+h.kw.toFixed(6):null,h.vecRank?1-h.sim:null,h.rank,Number(ev.some(e=>e.id===h.chunkId))]]);
@@ -626,7 +755,7 @@ async function api(req,db,metadata,env={}){
  return json({id:rid,q,mode,category,top,ms,hits,answer:ans.text,cites,type:ans.type},200,user.headers);
 }
 
-const metadata=[{"id":1,"name":"敦煌莫高窟","place":"甘肃 · 敦煌","aliases":"敦煌 莫高窟 千佛洞 敦煌壁画","title":"敦煌莫高窟 · 壁画与丝路交流","category":"石窟造像"},{"id":2,"name":"龙门石窟","place":"河南 · 洛阳","aliases":"龙门 龙门石窟 奉先寺","title":"龙门石窟 · 伊水两岸的石刻","category":"石窟造像"},{"id":3,"name":"云冈石窟","place":"山西 · 大同","aliases":"云冈 云冈石窟 昙曜","title":"云冈石窟 · 北魏的造像艺术","category":"石窟造像"},{"id":4,"name":"明清故宫","place":"北京 · 沈阳","aliases":"紫禁城 故宫 北京故宫 沈阳故宫 明清皇宫","title":"明清故宫 · 北京与沈阳的宫殿","category":"宫殿古建"},{"id":5,"name":"长城","place":"中国北方","aliases":"长城 万里长城 边墙","title":"长城 · 山地防御体系","category":"宫殿古建"},{"id":6,"name":"布达拉宫","place":"西藏 · 拉萨","aliases":"布达拉宫 红宫 白宫 拉萨","title":"布达拉宫 · 红山上的宫殿建筑","category":"宫殿古建"},{"id":7,"name":"苏州古典园林","place":"江苏 · 苏州","aliases":"苏州园林 苏州古典园林 江南园林 拙政园 留园","title":"苏州古典园林 · 咫尺之间的山水","category":"园林山水"},{"id":8,"name":"颐和园","place":"北京 · 海淀","aliases":"颐和园 清漪园 万寿山 昆明湖","title":"颐和园 · 皇家园林的湖山格局","category":"园林山水"},{"id":9,"name":"杭州西湖","place":"浙江 · 杭州","aliases":"西湖 杭州西湖 西湖景观","title":"杭州西湖 · 人文景观与堤岛","category":"园林山水"},{"id":10,"name":"中国皮影戏","place":"中国 · 多地","aliases":"皮影 灯影戏 影戏 皮影戏","title":"中国皮影戏 · 灯幕之间的表演","category":"传统技艺"},{"id":11,"name":"中国剪纸","place":"中国 · 多地","aliases":"剪纸 窗花 刻纸","title":"中国剪纸 · 民间纹样与生活","category":"传统技艺"},{"id":12,"name":"宣纸制作技艺","place":"安徽 · 泾县","aliases":"宣纸 泾县造纸 生宣 手工纸","title":"宣纸制作技艺 · 树皮、稻草与水","category":"传统技艺"},{"id":13,"name":"大足石刻","place":"重庆 · 大足","aliases":"大足 宝顶山","title":"大足石刻 · 日常场景","category":"石窟造像"},{"id":14,"name":"乐山大佛","place":"四川 · 乐山","aliases":"乐山 凌云大佛 峨眉山","title":"乐山大佛 · 造像尺度","category":"石窟造像"},{"id":15,"name":"五台山","place":"山西 · 忻州","aliases":"五台 佛光寺 殊像寺","title":"五台山 · 唐代木构","category":"宫殿古建"},{"id":16,"name":"殷墟","place":"河南 · 安阳","aliases":"安阳 殷商 商代 甲骨文","title":"殷墟 · 文字材料","category":"古城遗址"},{"id":17,"name":"承德避暑山庄","place":"河北 · 承德","aliases":"承德 避暑山庄 外八庙","title":"承德避暑山庄 · 建筑功能","category":"宫殿古建"},{"id":18,"name":"曲阜三孔","place":"山东 · 曲阜","aliases":"曲阜 三孔 孔府 孔庙 孔林 孔子","title":"曲阜三孔 · 家族居所","category":"宫殿古建"},{"id":19,"name":"北京天坛","place":"北京 · 东城","aliases":"天坛 祈年殿 圜丘","title":"北京天坛 · 祭祀空间","category":"宫殿古建"},{"id":20,"name":"平遥古城","place":"山西 · 晋中","aliases":"平遥 票号","title":"平遥古城 · 金融贸易","category":"古城遗址"},{"id":21,"name":"丽江古城","place":"云南 · 丽江","aliases":"丽江 纳西","title":"丽江古城 · 古代供水","category":"古城遗址"},{"id":22,"name":"福建土楼","place":"福建 · 闽西南","aliases":"土楼 客家土楼","title":"福建土楼 · 围合形制","category":"古城遗址"},{"id":23,"name":"西递和宏村","place":"安徽 · 黟县","aliases":"西递 宏村 皖南古村落 徽派","title":"西递和宏村 · 村落水系","category":"古城遗址"},{"id":24,"name":"开平碉楼","place":"广东 · 江门","aliases":"开平 碉楼 侨乡","title":"开平碉楼 · 中西风格","category":"古城遗址"},{"id":25,"name":"中国大运河","place":"北京至浙江","aliases":"大运河 京杭运河 漕运","title":"中国大运河 · 建设沿革","category":"水利工程"},{"id":26,"name":"泰山","place":"山东 · 泰安","aliases":"泰山 岱宗 封禅","title":"泰山 · 山间遗存","category":"园林山水"},{"id":27,"name":"黄山","place":"安徽 · 黄山","aliases":"黄山 黄山风景区","title":"黄山 · 山水画","category":"园林山水"},{"id":28,"name":"武夷山","place":"福建 · 江西","aliases":"武夷 九曲溪","title":"武夷山 · 溪流地貌","category":"园林山水"},{"id":29,"name":"九寨沟","place":"四川 · 阿坝","aliases":"九寨 九寨沟","title":"九寨沟 · 岩溶与瀑布","category":"园林山水"},{"id":30,"name":"黄龙风景区","place":"四川 · 阿坝","aliases":"黄龙 黄龙沟","title":"黄龙风景区 · 钙华景观","category":"园林山水"},{"id":31,"name":"武陵源","place":"湖南 · 张家界","aliases":"武陵源 张家界","title":"武陵源 · 谷地水景","category":"园林山水"},{"id":32,"name":"青城山与都江堰","place":"四川 · 成都","aliases":"都江堰 青城山 岷江","title":"青城山与都江堰 · 分水灌溉","category":"水利工程"},{"id":33,"name":"高句丽王城与王陵","place":"辽宁 · 吉林","aliases":"高句丽 五女山城 丸都山城","title":"高句丽王城与王陵 · 墓葬构成","category":"古城遗址"},{"id":34,"name":"土司遗址","place":"湖南 · 湖北 · 贵州","aliases":"土司 海龙屯 老司城 唐崖","title":"土司遗址 · 行政制度","category":"古城遗址"},{"id":35,"name":"良渚古城遗址","place":"浙江 · 杭州","aliases":"良渚 瑶山","title":"良渚古城遗址 · 水利系统","category":"古城遗址"},{"id":36,"name":"新疆天山","place":"新疆","aliases":"新疆天山 天山 博格达","title":"新疆天山 · 垂直景观","category":"园林山水"}];
+const metadata=[{"id":1,"name":"敦煌莫高窟","place":"甘肃 · 敦煌","aliases":"敦煌 莫高窟 千佛洞 敦煌壁画","locationChunk":10004,"title":"敦煌莫高窟 · 壁画与丝路交流","category":"石窟造像"},{"id":2,"name":"龙门石窟","place":"河南 · 洛阳","aliases":"龙门 龙门石窟 奉先寺","locationChunk":10007,"title":"龙门石窟 · 伊水两岸的石刻","category":"石窟造像"},{"id":3,"name":"云冈石窟","place":"山西 · 大同","aliases":"云冈 云冈石窟 昙曜","locationChunk":10013,"title":"云冈石窟 · 北魏的造像艺术","category":"石窟造像"},{"id":4,"name":"明清故宫","place":"北京 · 沈阳","aliases":"紫禁城 故宫 北京故宫 沈阳故宫 明清皇宫","locationChunk":10023,"title":"明清故宫 · 北京与沈阳的宫殿","category":"宫殿古建"},{"id":5,"name":"长城","place":"中国北方","aliases":"长城 万里长城 边墙","locationChunk":10028,"title":"长城 · 山地防御体系","category":"宫殿古建"},{"id":6,"name":"布达拉宫","place":"西藏 · 拉萨","aliases":"布达拉宫 红宫 白宫 拉萨","locationChunk":10031,"title":"布达拉宫 · 红山上的宫殿建筑","category":"宫殿古建"},{"id":7,"name":"苏州古典园林","place":"江苏 · 苏州","aliases":"苏州园林 苏州古典园林 江南园林 拙政园 留园","locationChunk":10040,"title":"苏州古典园林 · 咫尺之间的山水","category":"园林山水"},{"id":8,"name":"颐和园","place":"北京 · 海淀","aliases":"颐和园 清漪园 万寿山 昆明湖","locationChunk":10046,"title":"颐和园 · 皇家园林的湖山格局","category":"园林山水"},{"id":9,"name":"杭州西湖","place":"浙江 · 杭州","aliases":"西湖 杭州西湖 西湖景观","locationChunk":10052,"title":"杭州西湖 · 人文景观与堤岛","category":"园林山水"},{"id":10,"name":"中国皮影戏","place":"中国 · 多地","aliases":"皮影 灯影戏 影戏 皮影戏","locationChunk":10058,"title":"中国皮影戏 · 灯幕之间的表演","category":"传统技艺"},{"id":11,"name":"中国剪纸","place":"中国 · 多地","aliases":"剪纸 窗花 刻纸","locationChunk":10064,"title":"中国剪纸 · 民间纹样与生活","category":"传统技艺"},{"id":12,"name":"宣纸制作技艺","place":"安徽 · 泾县","aliases":"宣纸 泾县造纸 生宣 手工纸","locationChunk":10070,"title":"宣纸制作技艺 · 树皮、稻草与水","category":"传统技艺"},{"id":13,"name":"大足石刻","place":"重庆 · 大足","aliases":"大足 宝顶山","locationChunk":10076,"title":"大足石刻 · 日常场景","category":"石窟造像"},{"id":14,"name":"乐山大佛","place":"四川 · 乐山","aliases":"乐山 凌云大佛 峨眉山","locationChunk":10082,"title":"乐山大佛 · 造像尺度","category":"石窟造像"},{"id":15,"name":"五台山","place":"山西 · 忻州","aliases":"五台 佛光寺 殊像寺","locationChunk":10088,"title":"五台山 · 唐代木构","category":"宫殿古建"},{"id":16,"name":"殷墟","place":"河南 · 安阳","aliases":"安阳 殷商 商代 甲骨文","locationChunk":10094,"title":"殷墟 · 文字材料","category":"古城遗址"},{"id":17,"name":"承德避暑山庄","place":"河北 · 承德","aliases":"承德 避暑山庄 外八庙","locationChunk":10100,"title":"承德避暑山庄 · 建筑功能","category":"宫殿古建"},{"id":18,"name":"曲阜三孔","place":"山东 · 曲阜","aliases":"曲阜 三孔 孔府 孔庙 孔林 孔子","locationChunk":10106,"title":"曲阜三孔 · 家族居所","category":"宫殿古建"},{"id":19,"name":"北京天坛","place":"北京 · 东城","aliases":"天坛 祈年殿 圜丘","locationChunk":10109,"title":"北京天坛 · 祭祀空间","category":"宫殿古建"},{"id":20,"name":"平遥古城","place":"山西 · 晋中","aliases":"平遥 票号","locationChunk":10118,"title":"平遥古城 · 金融贸易","category":"古城遗址"},{"id":21,"name":"丽江古城","place":"云南 · 丽江","aliases":"丽江 纳西","locationChunk":10124,"title":"丽江古城 · 古代供水","category":"古城遗址"},{"id":22,"name":"福建土楼","place":"福建 · 闽西南","aliases":"土楼 客家土楼","locationChunk":10130,"title":"福建土楼 · 围合形制","category":"古城遗址"},{"id":23,"name":"西递和宏村","place":"安徽 · 黟县","aliases":"西递 宏村 皖南古村落 徽派","locationChunk":10136,"title":"西递和宏村 · 村落水系","category":"古城遗址"},{"id":24,"name":"开平碉楼","place":"广东 · 江门","aliases":"开平 碉楼 侨乡","locationChunk":10142,"title":"开平碉楼 · 中西风格","category":"古城遗址"},{"id":25,"name":"中国大运河","place":"北京至浙江","aliases":"大运河 京杭运河 漕运","locationChunk":10145,"title":"中国大运河 · 建设沿革","category":"水利工程"},{"id":26,"name":"泰山","place":"山东 · 泰安","aliases":"泰山 岱宗 封禅","locationChunk":10154,"title":"泰山 · 山间遗存","category":"园林山水"},{"id":27,"name":"黄山","place":"安徽 · 黄山","aliases":"黄山 黄山风景区","locationChunk":10160,"title":"黄山 · 山水画","category":"园林山水"},{"id":28,"name":"武夷山","place":"福建 · 江西","aliases":"武夷 九曲溪","locationChunk":10166,"title":"武夷山 · 溪流地貌","category":"园林山水"},{"id":29,"name":"九寨沟","place":"四川 · 阿坝","aliases":"九寨 九寨沟","locationChunk":10172,"title":"九寨沟 · 岩溶与瀑布","category":"园林山水"},{"id":30,"name":"黄龙风景区","place":"四川 · 阿坝","aliases":"黄龙 黄龙沟","locationChunk":10178,"title":"黄龙风景区 · 钙华景观","category":"园林山水"},{"id":31,"name":"武陵源","place":"湖南 · 张家界","aliases":"武陵源 张家界","locationChunk":10184,"title":"武陵源 · 谷地水景","category":"园林山水"},{"id":32,"name":"青城山与都江堰","place":"四川 · 成都","aliases":"都江堰 青城山 岷江","locationChunk":10190,"title":"青城山与都江堰 · 分水灌溉","category":"水利工程"},{"id":33,"name":"高句丽王城与王陵","place":"辽宁 · 吉林","aliases":"高句丽 五女山城 丸都山城","locationChunk":10196,"title":"高句丽王城与王陵 · 墓葬构成","category":"古城遗址"},{"id":34,"name":"土司遗址","place":"湖南 · 湖北 · 贵州","aliases":"土司 海龙屯 老司城 唐崖","locationChunk":10202,"title":"土司遗址 · 行政制度","category":"古城遗址"},{"id":35,"name":"良渚古城遗址","place":"浙江 · 杭州","aliases":"良渚 瑶山","locationChunk":10208,"title":"良渚古城遗址 · 水利系统","category":"古城遗址"},{"id":36,"name":"新疆天山","place":"新疆","aliases":"新疆天山 天山 博格达","locationChunk":10214,"title":"新疆天山 · 垂直景观","category":"园林山水"},{"id":37,"name":"秦始皇陵","place":"陕西 · 西安","aliases":"兵马俑 秦陵 秦始皇帝陵 秦俑","locationChunk":10217,"title":"秦始皇陵 · 骊山北麓的地下军阵","category":"古城遗址"},{"id":38,"name":"周口店北京人遗址","place":"北京 · 周口店","aliases":"周口店 北京人遗址 北京猿人","locationChunk":10223,"title":"周口店北京人遗址 · 石灰岩洞里的远古人类","category":"古城遗址"},{"id":39,"name":"武当山古建筑群","place":"湖北 · 武当山","aliases":"武当山 武当 紫霄宫","locationChunk":10229,"title":"武当山古建筑群 · 群峰之间的宫观","category":"宫殿古建"},{"id":40,"name":"鼓浪屿","place":"福建 · 厦门","aliases":"鼓浪屿 厦门鼓浪屿","locationChunk":10235,"title":"鼓浪屿 · 鹭江对岸的历史街巷","category":"古城遗址"},{"id":41,"name":"元上都遗址","place":"内蒙古 · 蒙古高原东南缘","aliases":"元上都 上都遗址 忽必烈","locationChunk":10241,"title":"元上都遗址 · 草原上的夏都","category":"古城遗址"},{"id":42,"name":"泉州","place":"福建 · 泉州","aliases":"泉州 刺桐港 泉州港","locationChunk":10247,"title":"泉州 · 宋元港城的内陆与海路","category":"古城遗址"},{"id":43,"name":"红河哈尼梯田","place":"云南 · 红河","aliases":"哈尼梯田 红河梯田 元阳梯田","locationChunk":10253,"title":"红河哈尼梯田 · 从山顶森林到山腰水田","category":"园林山水"},{"id":44,"name":"丝绸之路长安—天山廊道","place":"中国 · 哈萨克斯坦 · 吉尔吉斯斯坦","aliases":"长安天山廊道 长安—天山廊道 丝绸之路路网 天山廊道","locationChunk":10259,"title":"丝绸之路长安—天山廊道 · 三国相连的路网","category":"古城遗址"},{"id":45,"name":"中国丹霞","place":"中国南方 · 六省","aliases":"中国丹霞 丹霞地貌 丹霞山 江郎山 崀山","locationChunk":10266,"title":"中国丹霞 · 红层如何形成崖壁","category":"园林山水"},{"id":46,"name":"北京中轴线","place":"北京 · 老城","aliases":"北京中轴线 中轴线 永定门 钟鼓楼","locationChunk":10271,"title":"北京中轴线 · 从钟鼓楼到永定门","category":"宫殿古建"},{"id":47,"name":"景迈山古茶林","place":"云南 · 普洱","aliases":"景迈山 古茶林 普洱景迈山 林下茶","locationChunk":10277,"title":"景迈山古茶林 · 林下栽茶的山地村寨","category":"园林山水"},{"id":48,"name":"昆曲","place":"江苏 · 昆山等地","aliases":"昆曲 昆剧 昆山腔 昆腔","locationChunk":10283,"title":"昆曲 · 昆山腔的舞台","category":"传统技艺"},{"id":49,"name":"古琴艺术","place":"中国 · 多地","aliases":"古琴 七弦琴 古琴艺术","locationChunk":10289,"title":"古琴艺术 · 七根弦上的三种音色","category":"传统技艺"},{"id":50,"name":"京剧","place":"北京 · 天津 · 上海等地","aliases":"京剧 京戏 京胡","locationChunk":10295,"title":"京剧 · 唱念做打与文武场","category":"传统技艺"}];
 // 每台设备有独立的 SQLite 副本，写入前重读最新快照，避免多标签互相覆盖。
 const schema="create table knowledge_base (\r\n    kb_id integer primary key,\r\n    name text not null,\r\n    domain_desc text,\r\n    created_at text not null default current_timestamp,\r\n    status text check (status in ('启用','停用')) not null default '启用'\r\n);\r\n--> statement-breakpoint\r\ncreate table document (\r\n    doc_id integer primary key,\r\n    kb_id integer not null,\r\n    title text not null,\r\n    category text,\r\n    pub_date text,\r\n    std_identifier text unique,\r\n    mgmt_status text check (mgmt_status in ('在库','下架')) not null default '在库',\r\n    foreign key (kb_id) references knowledge_base (kb_id)\r\n);\r\n--> statement-breakpoint\r\ncreate table agent (\r\n    agent_id integer primary key,\r\n    name text not null,\r\n    agent_type text check (agent_type in ('个人','机构')) not null,\r\n    authority_id text unique\r\n);\r\n--> statement-breakpoint\r\ncreate table authorship (\r\n    doc_id integer not null,\r\n    agent_id integer not null,\r\n    role text not null,\r\n    seq_no integer not null,\r\n    foreign key (doc_id) references document (doc_id),\r\n    foreign key (agent_id) references agent (agent_id),\r\n    primary key (doc_id, agent_id),\r\n    unique (doc_id, seq_no),\r\n    check (seq_no >= 1)\r\n);\r\n--> statement-breakpoint\r\ncreate table source (\r\n    source_id integer primary key,\r\n    name text not null,\r\n    source_type text not null,\r\n    entry_url text\r\n);\r\n--> statement-breakpoint\r\ncreate table source_file (\r\n    file_uri text primary key,\r\n    file_digest text not null\r\n);\r\n--> statement-breakpoint\r\ncreate table doc_version (\r\n    doc_id integer not null,\r\n    version_no integer not null,\r\n    file_uri text not null,\r\n    text_uri text,\r\n    text_digest text,\r\n    parse_config text check (parse_config is null or json_valid(parse_config)),\r\n    change_reason text check (change_reason in ('首次导入','原件更新','重新分段')) not null,\r\n    status text check (status in ('待处理','处理中','成功','失败','无有效正文')) not null default '待处理',\r\n    valid_from text null,\r\n    valid_to text null,\r\n    foreign key (doc_id) references document (doc_id),\r\n    foreign key (file_uri) references source_file (file_uri),\r\n    primary key (doc_id, version_no),\r\n    check (version_no >= 1),\r\n    check (valid_from is null or status = '成功'),\r\n    check (valid_to is null or (valid_from is not null and valid_to >= valid_from)),\r\n    check (status <> '成功' or (text_uri is not null or text_digest is not null))\r\n);\r\n--> statement-breakpoint\r\ncreate table acquisition (\r\n    acq_id integer primary key,\r\n    source_id integer not null,\r\n    doc_id integer,\r\n    first_version_no integer,\r\n    locator text,\r\n    acquired_at text not null,\r\n    status text check (status in ('成功','重复','仅书目','失败')) not null,\r\n    fail_reason text,\r\n    foreign key (source_id) references source (source_id),\r\n    foreign key (doc_id) references document (doc_id),\r\n    foreign key (doc_id, first_version_no) references doc_version (doc_id, version_no),\r\n    check (status not in ('成功','重复')\r\n        or (doc_id is not null and first_version_no is not null)),\r\n    check (status <> '仅书目' or (doc_id is not null and first_version_no is null)),\r\n    check (fail_reason is null or status = '失败'),\r\n    check (status <> '失败' or first_version_no is null)\r\n);\r\n--> statement-breakpoint\r\ncreate table chunk (\r\n    chunk_id integer primary key,\r\n    doc_id integer not null,\r\n    version_no integer not null,\r\n    seq_no integer not null,\r\n    content text not null,\r\n    section_path text,\r\n    page_start integer,\r\n    page_end integer,\r\n    para_no integer,\r\n    char_start integer not null,\r\n    char_end integer not null,\r\n    loc_precision text check (loc_precision in ('精确','近似','未知')) not null default '未知',\r\n    completeness text check (completeness in ('完整','不完整','未评估')) not null default '未评估',\r\n    unique (doc_id, version_no, seq_no),\r\n    unique (doc_id, version_no, char_start),\r\n    foreign key (doc_id, version_no) references doc_version (doc_id, version_no),\r\n    check (seq_no >= 1),\r\n    check (char_end = char_start + length(content)),\r\n    check (page_end is null or (page_start is not null and page_end >= page_start))\r\n);\r\n--> statement-breakpoint\r\ncreate table topic (\r\n    topic_name text primary key,\r\n    description text\r\n);\r\n--> statement-breakpoint\r\ncreate table doc_topic (\r\n    doc_id integer not null,\r\n    topic_name text not null,\r\n    foreign key (doc_id) references document (doc_id),\r\n    foreign key (topic_name) references topic (topic_name) on update cascade,\r\n    primary key (doc_id, topic_name)\r\n);\r\n--> statement-breakpoint\r\ncreate table chunk_topic (\r\n    chunk_id integer not null,\r\n    topic_name text not null,\r\n    foreign key (chunk_id) references chunk (chunk_id),\r\n    foreign key (topic_name) references topic (topic_name) on update cascade,\r\n    primary key (chunk_id, topic_name)\r\n);\r\n--> statement-breakpoint\r\ncreate table keyword (\r\n    lang text not null,\r\n    term text not null,\r\n    primary key (lang, term)\r\n);\r\n--> statement-breakpoint\r\ncreate table chunk_keyword (\r\n    chunk_id integer not null,\r\n    lang text not null,\r\n    term text not null,\r\n    term_freq integer not null,\r\n    weight numeric(10,6) not null,\r\n    foreign key (chunk_id) references chunk (chunk_id),\r\n    primary key (chunk_id, lang, term),\r\n    foreign key (lang, term) references keyword (lang, term),\r\n    check (term_freq >= 1),\r\n    check (weight >= 0)\r\n);\r\n--> statement-breakpoint\r\ncreate table model_config (\r\n    config_id integer primary key,\r\n    model_name text not null,\r\n    revision text not null,\r\n    purpose text check (purpose in ('嵌入','生成')) not null\r\n);\r\n--> statement-breakpoint\r\ncreate table embedding_config (\r\n    config_id integer primary key,\r\n    dimension integer not null,\r\n    distance_metric text check (distance_metric in ('cosine','l2','inner_product')) not null,\r\n    query_preprocess text,\r\n    doc_preprocess text,\r\n    foreign key (config_id) references model_config (config_id),\r\n    check (dimension > 0)\r\n);\r\n--> statement-breakpoint\r\ncreate table embedding_vector (\r\n    config_id integer not null,\r\n    input_digest text not null,\r\n    vec text check (vec is null or json_valid(vec)) not null,\r\n    foreign key (config_id) references embedding_config (config_id),\r\n    primary key (config_id, input_digest),\r\n    check (json_valid(vec) and json_type(vec) = 'array' and json_array_length(vec) > 0)\r\n);\r\n--> statement-breakpoint\r\ncreate table chunk_embedding (\r\n    chunk_id integer not null,\r\n    config_id integer not null,\r\n    input_digest text,\r\n    status text check (status in ('待生成','处理中','成功','失败','跳过')) not null default '待生成',\r\n    succeeded_at text null,\r\n    fail_reason text,\r\n    foreign key (chunk_id) references chunk (chunk_id),\r\n    foreign key (config_id) references embedding_config (config_id),\r\n    primary key (chunk_id, config_id),\r\n    foreign key (config_id, input_digest) references embedding_vector (config_id, input_digest),\r\n    check ((status = '成功') = (input_digest is not null)),\r\n    check ((status = '成功') = (succeeded_at is not null)),\r\n    check (fail_reason is null or status = '失败')\r\n);\r\n--> statement-breakpoint\r\ncreate table app_user (\r\n    user_id integer primary key,\r\n    display_name text not null,\r\n    account_status text check (account_status in ('正常','停用')) not null default '正常'\r\n);\r\n--> statement-breakpoint\r\ncreate table test_question (\r\n    question_id integer primary key,\r\n    question_text text not null,\r\n    note text,\r\n    created_at text not null default current_timestamp\r\n);\r\n--> statement-breakpoint\r\ncreate table search_request (\r\n    request_id integer primary key,\r\n    user_id integer not null,\r\n    kb_id integer not null,\r\n    embed_config_id integer,\r\n    question_id integer,\r\n    query_text text not null,\r\n    search_mode text check (search_mode in ('关键词','语义','混合')) not null,\r\n    filters text check (filters is null or json_valid(filters)),\r\n    tokenizer_config text,\r\n    channel_k integer not null,\r\n    rrf_k integer,\r\n    top_n integer not null,\r\n    exec_status text check (exec_status in ('成功','失败','超时')) not null,\r\n    requested_at text not null,\r\n    elapsed_ms integer,\r\n    foreign key (user_id) references app_user (user_id),\r\n    foreign key (kb_id) references knowledge_base (kb_id),\r\n    foreign key (embed_config_id) references embedding_config (config_id),\r\n    foreign key (question_id) references test_question (question_id),\r\n    check ((search_mode = '关键词') = (embed_config_id is null)),\r\n    check ((search_mode = '混合') = (rrf_k is not null)),\r\n    check (channel_k > 0 and top_n > 0 and rrf_k > 0)\r\n);\r\n--> statement-breakpoint\r\ncreate table search_result (\r\n    request_id integer not null,\r\n    chunk_id integer not null,\r\n    kw_rank integer,\r\n    vec_rank integer,\r\n    kw_score numeric(12,6),\r\n    vec_distance double precision,\r\n    final_rank integer,\r\n    in_context integer not null default 0,\r\n    origin text check (origin in ('检索命中','邻文扩展')) not null,\r\n    foreign key (request_id) references search_request (request_id),\r\n    foreign key (chunk_id) references chunk (chunk_id),\r\n    primary key (request_id, chunk_id),\r\n    unique (request_id, final_rank),\r\n    unique (request_id, kw_rank),\r\n    unique (request_id, vec_rank),\r\n    check (kw_score is null or kw_rank is not null),\r\n    check (vec_distance is null or vec_rank is not null),\r\n    check (origin <> '检索命中'\r\n        or ((kw_rank is not null or vec_rank is not null) and final_rank is not null)),\r\n    check (origin <> '邻文扩展'\r\n        or (kw_rank is null and vec_rank is null and final_rank is null)),\r\n    check (kw_rank >= 1 and vec_rank >= 1 and final_rank >= 1)\r\n);\r\n--> statement-breakpoint\r\ncreate table answer (\r\n    request_id integer not null,\r\n    round_no integer not null,\r\n    gen_config_id integer,\r\n    answer_text text,\r\n    status text check (status in ('已生成','依据不足','失败')) not null,\r\n    prompt_version text,\r\n    gen_params text check (gen_params is null or json_valid(gen_params)),\r\n    generated_at text not null,\r\n    fail_reason text,\r\n    foreign key (request_id) references search_request (request_id),\r\n    foreign key (gen_config_id) references model_config (config_id),\r\n    primary key (request_id, round_no),\r\n    check (round_no >= 1),\r\n    check (status <> '已生成' or (answer_text is not null and gen_config_id is not null)),\r\n    check (fail_reason is null or status = '失败')\r\n);\r\n--> statement-breakpoint\r\ncreate table citation (\r\n    request_id integer not null,\r\n    round_no integer not null,\r\n    chunk_id integer not null,\r\n    cite_order integer not null,\r\n    ev_start integer not null,\r\n    ev_end integer not null,\r\n    primary key (request_id, round_no, chunk_id),\r\n    unique (request_id, round_no, cite_order),\r\n    foreign key (request_id, round_no) references answer (request_id, round_no),\r\n    foreign key (request_id, chunk_id) references search_result (request_id, chunk_id),\r\n    check (cite_order >= 1),\r\n    check (ev_end > ev_start)\r\n);\r\n--> statement-breakpoint\r\ncreate table relevance_label (\r\n    question_id integer not null,\r\n    chunk_id integer not null,\r\n    grade integer not null,\r\n    labeled_at text not null,\r\n    foreign key (question_id) references test_question (question_id),\r\n    foreign key (chunk_id) references chunk (chunk_id),\r\n    primary key (question_id, chunk_id)\r\n);\r\n--> statement-breakpoint\r\ncreate index idx_source_file_digest on source_file (file_digest);\r\n--> statement-breakpoint\r\ncreate index idx_acquisition_doc on acquisition (doc_id);\r\n--> statement-breakpoint\r\ncreate index idx_chunk_keyword_term on chunk_keyword (lang, term);\r\n--> statement-breakpoint\r\ncreate index idx_search_request_question on search_request (question_id);\r\n--> statement-breakpoint\r\ncreate index idx_search_request_kb_time on search_request (kb_id, requested_at);\r\n--> statement-breakpoint\r\ncreate view v_doc_source as\r\nselect distinct a.doc_id, s.source_id, s.name as source_name, s.source_type\r\nfrom acquisition a join source s on s.source_id = a.source_id\r\nwhere a.doc_id is not null and a.status <> '失败';\r\n--> statement-breakpoint\r\ncreate view v_current_chunk as\r\nselect c.* from chunk c\r\njoin doc_version v on v.doc_id = c.doc_id and v.version_no = c.version_no\r\njoin document d on d.doc_id = c.doc_id\r\njoin knowledge_base k on k.kb_id = d.kb_id\r\nwhere d.mgmt_status = '在库' and k.status = '启用'\r\n  and v.valid_from <= current_timestamp and (v.valid_to is null or v.valid_to > current_timestamp);\r\n--> statement-breakpoint\r\ncreate view v_chunk_citation as\r\nselect c.chunk_id, c.doc_id, c.version_no, c.seq_no, d.title,\r\n       (select group_concat(s.source_name,'；') from v_doc_source s where s.doc_id=c.doc_id) as sources,\r\n       (select group_concat(g.name,'；') from authorship au join agent g on g.agent_id=au.agent_id where au.doc_id=c.doc_id) as authors,\r\n       c.section_path, c.page_start, c.page_end, c.para_no, c.loc_precision,\r\n       coalesce(c.section_path,'') ||\r\n       case when c.page_start is null then '' else '，第'||c.page_start||case when c.page_end>c.page_start then '–'||c.page_end else '' end||'页' end ||\r\n       case when c.para_no is null then '' else '，第'||c.para_no||'段' end as locator\r\nfrom chunk c join document d on d.doc_id=c.doc_id;\r\n--> statement-breakpoint\r\ncreate trigger answer_before_insert before insert on answer\r\nwhen new.gen_config_id is not null and exists (select 1 from model_config where config_id=new.gen_config_id and purpose<>'生成')\r\nbegin\r\n    select raise(abort, '回答须使用生成配置');\r\nend;\r\n--> statement-breakpoint\r\ncreate trigger doc_version_after_insert after insert on doc_version\r\nwhen new.valid_from is not null and (new.valid_to is null or new.valid_to>new.valid_from)\r\nand exists (select 1 from doc_version v where v.doc_id=new.doc_id and v.version_no<>new.version_no\r\n    and v.valid_from is not null and (v.valid_to is null or v.valid_to>v.valid_from)\r\n    and (new.valid_to is null or v.valid_from<new.valid_to) and (v.valid_to is null or v.valid_to>new.valid_from))\r\nbegin\r\n    select raise(abort, '同一文献的版本生效区间不能重叠');\r\nend;\r\n--> statement-breakpoint\r\ncreate trigger answer_before_update before update on answer\r\nwhen new.gen_config_id is not null and exists (select 1 from model_config where config_id=new.gen_config_id and purpose<>'生成')\r\nbegin\r\n    select raise(abort, '回答须使用生成配置');\r\nend;\r\n--> statement-breakpoint\r\ncreate trigger doc_version_after_update after update on doc_version\r\nwhen new.valid_from is not null and (new.valid_to is null or new.valid_to>new.valid_from)\r\nand exists (select 1 from doc_version v where v.doc_id=new.doc_id and v.version_no<>new.version_no\r\n    and v.valid_from is not null and (v.valid_to is null or v.valid_to>v.valid_from)\r\n    and (new.valid_to is null or v.valid_from<new.valid_to) and (v.valid_to is null or v.valid_to>new.valid_from))\r\nbegin\r\n    select raise(abort, '同一文献的版本生效区间不能重叠');\r\nend;\r\n--> statement-breakpoint\r\ncreate trigger document_withdraw after update on document\r\nwhen old.mgmt_status='在库' and new.mgmt_status='下架'\r\nbegin\r\n    update doc_version set valid_to=max(valid_from,current_timestamp)\r\n    where doc_id=new.doc_id and valid_from is not null and (valid_to is null or valid_to>current_timestamp);\r\nend;\r\n",packed=/*__SEED__*/null,wasm=/*__WASM__*/null;
 const bucket='yiji-114-v2',init=async()=>{
@@ -672,6 +801,11 @@ const bucket='yiji-114-v2',init=async()=>{
    try{for(const [s,p] of ops)sqlDb.run(s,p);sqlDb.run('commit')}catch(e){sqlDb.run('rollback');throw e}
    await save();
  }};
+ await load();
+ await upgradeEdition(db,async include=>{
+  const [edition,questions]=/*__EDITION__*/null||await Promise.all(['edition','questions'].map(k=>fetch('./data/'+k+'.json').then(r=>r.json())));
+  return editionOps(await editionRows(edition,questions,include),db.kind,false);
+ });
  return async (path,opt)=>{
   await load();
   return api(new Request('https://browser.local'+path,opt),db,metadata,{BROWSER_TOKEN:token,ALLOW_EDIT:'1'});

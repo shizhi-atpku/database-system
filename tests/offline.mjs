@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import {read} from '../server/db.mjs';
+import {createRequire} from 'node:module';
+import {dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+const scripts=[...read('portable/heritage.html').matchAll(/<script>([\s\S]*?)<\/script>/g)].map(x=>x[1]);
+assert.equal(scripts.length,3);
+const mod={exports:{}};
+new Function('exports','module','require','__dirname',scripts[0])(mod.exports,mod,createRequire(import.meta.url),dirname(fileURLToPath(import.meta.url)));
+const window={initSqlJs:mod.exports};
+new Function('window',scripts[1])(window);
+const ask=async(path,body)=>{
+ const r=await window.localRequest('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+ assert.equal(r.status,200);return r.json();
+};
+const cat=await ask('catalog');
+assert.deepEqual([cat.docs.length,cat.versions,cat.chunks,cat.total,cat.tests,cat.dim],[50,158,300,552,56,92]);
+assert.equal((await ask('versions?id=1')).length,4);
+assert.equal((await ask('context',{q:'昆曲发源于哪里？'})).context[0].docId,48);
+assert.equal((await ask('trace?id=1')).hits[0].version,3);
+assert.equal((await ask('search',{q:'北京中轴线有多长？'})).cites[0],10271);
+console.log('PASS 单文件离线版的内嵌数据库、版本、检索和旧引用');

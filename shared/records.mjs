@@ -7,7 +7,7 @@ export async function versions(db,doc,meta=[]){
    c.chunk_id,c.seq_no,c.section_path,c.content,c.char_start,c.char_end,b.input_digest,b.status as encoding
    from doc_version v join document d on d.doc_id=v.doc_id
    left join chunk c on c.doc_id=v.doc_id and c.version_no=v.version_no
-   left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id=1
+   left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id in (1,4)
    where v.doc_id=? and d.kb_id=1 order by v.version_no desc,c.seq_no`,[doc]);
  const list=[];
  for(const x of r){
@@ -44,7 +44,7 @@ export async function inspect(db,id){
  const [row]=await db.all(`select c.*,v.title,v.locator,v.sources,v.authors,b.status,b.input_digest,e.vec,
  (select group_concat(t.topic_name) from chunk_topic t where t.chunk_id=c.chunk_id) as tags
  from chunk c join v_chunk_citation v on v.chunk_id=c.chunk_id
- left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id=1
+ left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id in (1,4)
  left join embedding_vector e on e.config_id=b.config_id and e.input_digest=b.input_digest where c.chunk_id=?`,[id]);
  if(!row)return;
  const words=await db.all('select term,term_freq,weight from chunk_keyword where chunk_id=? order by weight desc,term',[id]);
@@ -112,6 +112,7 @@ export async function publish(db,input,meta,at,audit){
   if(!pack.has(s))pack.set(s,[]);
   pack.get(s).push(p);
  }
+ const config=meta.length>=50?4:1;
  let pos=0;
  for(const [i,s] of sections.entries()){
   const cid=makeId(),end=pos+[...s.text].length;
@@ -122,8 +123,8 @@ export async function publish(db,input,meta,at,audit){
    write(ignore+"keyword(lang,term) values('zh',?)",t);
    write("insert into chunk_keyword(chunk_id,lang,term,term_freq,weight) values(?,'zh',?,?,?)",cid,t,n,+(n/tokens.length).toFixed(6));
   }
-  write(ignore+'embedding_vector(config_id,input_digest,vec) values(1,?,?)',key,JSON.stringify(vector(value,meta)));
-  write("insert into chunk_embedding(chunk_id,config_id,input_digest,status,succeeded_at) values(?,1,?,'成功',?)",cid,key,at);
+  write(ignore+'embedding_vector(config_id,input_digest,vec) values(?,?,?)',config,key,JSON.stringify(vector(value,meta)));
+  write("insert into chunk_embedding(chunk_id,config_id,input_digest,status,succeeded_at) values(?,?,?,'成功',?)",cid,config,key,at);
  }
  for(const [sql,rows] of pack){
   let i=0;

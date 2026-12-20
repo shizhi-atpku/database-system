@@ -1,6 +1,7 @@
 import {readFileSync,writeFileSync,mkdirSync,cpSync,existsSync} from 'node:fs';
 import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {editionRows,editionOps} from '../shared/edition.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 process.chdir(root);
 const read=f=>readFileSync(f,'utf8');
@@ -9,11 +10,13 @@ for(const [name,type] of Object.entries({'index.html':'text/html; charset=utf-8'
  assets[name==='index.html'?'/':'/'+name]=[type,readFileSync('public/'+name,type==='image/jpeg'?'base64':'utf8')];
 }
 const shared=read('shared/search.mjs').replaceAll('export ','');
-const service=(read('shared/records.mjs')+'\n'+read('shared/admin.mjs')+'\n'+read('shared/api.mjs')).replace(/^import .*$/gm,'').replaceAll('export ','');
+const service=(read('shared/records.mjs')+'\n'+read('shared/edition.mjs')+'\n'+read('shared/admin.mjs')+'\n'+read('shared/api.mjs')).replace(/^import .*$/gm,'').replaceAll('export ','');
 const worker=read('worker/index.js').replace(/^import .*$/gm,'');
-const metadata=JSON.parse(read('data/catalog.json')).map(({id,name,place,aliases,title,category})=>({id,name,place,aliases,title,category}));
+const edition=JSON.parse(read('data/edition.json')),questions=JSON.parse(read('data/questions.json'));
+const changes=editionOps(await editionRows(edition,questions),'Cloudflare D1',true);
+const metadata=edition.map(({id,name,place,aliases,locationChunk,title,category})=>({id,name,place,aliases,locationChunk,title,category}));
 const seed=read('generated/seed.json');
-const out=shared+'\n'+service+'\nconst assets='+JSON.stringify(assets)+';\nconst metadata='+JSON.stringify(metadata)+';\nconst seed='+seed+';\n'+worker;
+const out=shared+'\n'+service+'\nconst assets='+JSON.stringify(assets)+';\nconst metadata='+JSON.stringify(metadata)+';\nconst changes='+JSON.stringify(changes)+',edition='+JSON.stringify(edition)+',questions='+JSON.stringify(questions)+';\nconst seed='+seed+';\n'+worker;
 mkdirSync('dist/server',{recursive:true});
 writeFileSync('dist/server/index.js',out);
 if(existsSync('.openai/hosting.json')){mkdirSync('dist/.openai',{recursive:true});cpSync('.openai/hosting.json','dist/.openai/hosting.json')}
@@ -21,7 +24,7 @@ cpSync('drizzle','dist/drizzle',{recursive:true});
 const browser=read('scripts/browser.js').replace('/*__SCHEMA__*/null',()=>JSON.stringify(read('drizzle/0000_initial.sql')));
 const inline=code=>'<script>'+code.replaceAll('</script','<\\/script')+'\n</script>\n';
 function page(offline){
- const source=offline?browser.replace('/*__SEED__*/null',()=>seed).replace('/*__WASM__*/null',()=>JSON.stringify(readFileSync('vendor/sql-wasm.wasm','base64'))):browser;
+ const source=offline?browser.replace('/*__EDITION__*/null',()=>JSON.stringify([edition,questions])).replace('/*__SEED__*/null',()=>seed).replace('/*__WASM__*/null',()=>JSON.stringify(readFileSync('vendor/sql-wasm.wasm','base64'))):browser;
  const deps=offline?inline(read('vendor/sql-wasm.js')):'<script src="./vendor/sql-wasm.js"></script>';
  const scripts=deps+inline('(function(){\n'+shared+'\n'+service+'\nconst metadata='+JSON.stringify(metadata)+';\n'+source+'\n})();');
  const app=offline?inline(read('public/app.js')):'<script src="./public/app.js" defer></script>';

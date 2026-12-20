@@ -14,12 +14,12 @@ const DB={prepare(sql){
 const url='https://example.invalid/';
 const req=async(p,input={})=>app.fetch(new Request(url+p,input),{DB});
 for(const p of ['','style.css','app.js','admin.js','atlas.jpg','mountain.jpg','icon.svg'])assert.equal((await req(p)).status,200);
-const h=await(await req('api/health')).json();assert.equal(h.chunks,108);
+const h=await(await req('api/health')).json();assert.equal(h.chunks,300);
 const cat=await req('api/catalog'),cookie=cat.headers.get('set-cookie').split(';')[0];
-assert.equal((await cat.json()).docs.length,36);
+assert.equal((await cat.json()).docs.length,50);
 const oldCount=d.prepare('select count(*) as n from citation').get().n;
 const post={method:'POST',headers:{'Content-Type':'application/json',cookie},body:JSON.stringify({q:'传统宣纸用什么原料制作？'})};
-const a=await(await req('api/search',post)).json();assert.deepEqual(a.cites,[34]);
+const a=await(await req('api/search',post)).json();assert.deepEqual(a.cites,[10067]);
 assert.equal((await(await req('api/history',{headers:{cookie}})).json()).length,1);
 assert.equal((await(await req('api/history')).json()).length,0);
 assert.equal((await req('api/search',{...post,headers:{...post.headers,origin:'https://other.invalid'}})).status,403);
@@ -44,7 +44,7 @@ try{
  const search=()=>deepSeekApp.fetch(new Request(url+'api/search',post),providerEnv).then(res=>res.json());
  const generated=await search();
  assert.equal(generated.type,'模型生成');
- assert.deepEqual(generated.cites,[34]);
+ assert.deepEqual(generated.cites,[10067]);
  d.prepare('update llm_daily_usage set requests=49').run();
  const reports=await Promise.all([search(),search()]);
  assert.deepEqual(reports.map(r=>r.type).sort(),['原文摘编（今日生成次数已用完）','模型生成'].sort());

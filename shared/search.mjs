@@ -41,10 +41,13 @@ const concepts=[
 '祭祀 祭坛 陵墓 墓地 王陵 贵族墓 礼制 祭天 墓葬',
 '材料 原料 树皮 稻草 纸浆'
 ].map(t=>t.split(' '));
-const indexOf=(docs)=>[...docs.map(d=>[d.name,...d.aliases.split(' ')]),...concepts];
+const indexOf=docs=>{
+  const names=docs.map(d=>[d.name,...d.aliases.split(' ')]);
+  return [...names.slice(0,36),...concepts,...names.slice(36)];
+};
 export function vector(s,docs){
   s=s.toLowerCase();
-  const v=indexOf(docs).map((list,i)=>list.some(w=>s.includes(w))?(i<docs.length?2.25:1):0);
+  const v=indexOf(docs).map((list,i)=>list.some(w=>s.includes(w))?(i<Math.min(36,docs.length)||i>=36+concepts.length?2.25:1):0);
   const n=Math.hypot(...v)||1;
   return v.map(x=>Number((x/n).toFixed(6)));
 }
@@ -57,8 +60,23 @@ export function terms(s){
   return a;
 }
 export function counts(tokens){const m=new Map;for(const t of tokens)m.set(t,(m.get(t)||0)+1);return m}
+export function subjects(q,docs){
+ const matches=[];
+ for(const d of docs)for(const word of [d.name,...d.aliases.split(' ')])if(word&&q.includes(word))matches.push({id:d.id,word});
+ return [...new Set(matches.filter(m=>!matches.some(t=>t.word!==m.word&&t.word.includes(m.word))).map(m=>m.id))];
+}
 export function search(q,rows,docs,mode='混合',category='',top=6){
-  const query=[...new Set(terms(q))],v=vector(q,docs), cand=rows.filter(x=>!category||x.category===category);
+  const expanded=docs.length>=50,hybrid=expanded&&mode==='混合',named=hybrid?subjects(q,docs):[];
+  const registry=/名录|列入|列为|入选|申遗|编号|档案号|收录|入遗|成为.{0,4}遗产|哪.{0,3}年.*非遗/.test(q);
+  const query=[...new Set(terms(q))],v=vector(q,docs);
+  const cand=rows.filter(x=>(!category||x.category===category)&&(!hybrid||registry||x.heading!=='名录记录'));
+  const focus=new Map(),locations=new Set();
+  if(hybrid&&named.length)for(const d of docs.filter(x=>named.includes(x.id))){
+    const words=[d.name,...d.aliases.split(' ')].sort((a,b)=>b.length-a.length);
+    const rest=words.reduce((s,w)=>s.replaceAll(w,' '),q);
+    if(/哪里|哪儿|在哪|何处|位置|地理|哪座城市|哪个省|流传地区|分布地区/.test(rest)&&!/名录|汇[合流]|交汇|发源|起源|多长|全长/.test(rest))locations.add(d.locationChunk);
+    focus.set(d.id,[...new Set(terms(rest))]);
+  }
   const N=cand.length||1,avg=cand.reduce((n,x)=>n+x.length,0)/N||1;
   const idf=query.map(t=>Math.log(1+(N-cand.filter(r=>r.tf[t]).length+0.5)/(cand.filter(r=>r.tf[t]).length+0.5)));
   const data=cand.map(r=>{
@@ -68,16 +86,35 @@ export function search(q,rows,docs,mode='混合',category='',top=6){
       kw+=idf[i]*f*2.2/(f+1.2*(0.25+0.75*r.length/avg));
     }
     const sim=Math.max(0,Math.min(1,v.reduce((a,n,i)=>a+n*(r.vec[i]||0),0)));
-    return {chunkId:r.id,docId:r.docId,kw,sim,kwRank:null,vecRank:null};
+    let boost=0;
+    if(focus.has(r.docId)){
+      const text=r.heading+' '+r.text;
+      const exact=focus.get(r.docId).reduce((n,w)=>n+(text.includes(w)?1:0)+(r.heading.includes(w)?1:0),0);
+      boost=Math.min(5,exact)*0.00053;
+      if(/国家|哪几国|哪三国|跨国/.test(q)&&/跨国|三国|两国/.test(text))boost+=0.002;
+      if(/多少|几件|几座/.test(q)&&/万件|余件|千件|[0-9]+座|多座/.test(text))boost+=0.001;
+      if(locations.has(r.id))boost+=0.006;
+      if(registry&&r.heading==='名录记录')boost+=0.005;
+      if(/多长|长度|全长|多高|高度|高多少|多少米/.test(q)&&/(通高|全长|高约|高达|长度|米高|身高)/.test(text))boost+=0.003;
+      if(/哪[儿里]|何处|位置|地理|在哪|哪[省市]|哪座城市/.test(q)&&/位置|位于|地处|坐落|分布在|发源于|地理|选址|方位/.test(text))boost+=0.0016;
+      if(/发源|起源/.test(q)&&/发源|起源|起于|始于/.test(text))boost+=0.002;
+      if(/汇[合流]|交汇|三江/.test(q)&&/汇[合流]/.test(text))boost+=0.002;
+      if(/哪.{1,2}个?区|哪几部分|哪几个部分|由哪些部分/.test(q)&&/部分|片区|区域/.test(text))boost+=0.002;
+    }
+    return {chunkId:r.id,docId:r.docId,kw,sim,kwRank:null,vecRank:null,boost};
   });
   const order=(field,rank,lo)=>data.filter(d=>d[field]>lo).sort((a,b)=>b[field]-a[field]||a.chunkId-b.chunkId).slice(0,20).forEach((r,i)=>r[rank]=i+1);
   if(mode!=='语义')order('kw','kwRank',0);
   if(mode!=='关键词')order('sim','vecRank',0.18);
   const rrf=k=>k?1/(60+k):0;
-  const result=data.filter(x=>x.kwRank||x.vecRank).map(x=>({...x,score:mode==='混合'?rrf(x.kwRank)+rrf(x.vecRank):mode==='语义'?x.sim:x.kw}))
+  const result=data.filter(x=>x.kwRank||x.vecRank).map(x=>({...x,score:mode==='混合'?rrf(x.kwRank)+rrf(x.vecRank)+x.boost:mode==='语义'?x.sim:x.kw}))
     .sort((a,b)=>b.score-a.score||(a.kwRank||99)-(b.kwRank||99)||a.chunkId-b.chunkId)
-    .slice(0,top).map((x,i)=>({...x,rank:i+1}));
-  return result;
+  // 并列提及不同项目时，优先为每项留一条证据。
+  if(named.length>1){
+    const first=new Set(named.map(id=>result.find(x=>x.docId===id)).filter(Boolean));
+    result.sort((a,b)=>Number(first.has(b))-Number(first.has(a)));
+  }
+  return result.slice(0,top).map((x,i)=>({...x,rank:i+1}));
 }
 export function evaluate(tests,rows,docs){
   return modes.map(mode=>{

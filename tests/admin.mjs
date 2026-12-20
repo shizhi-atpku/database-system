@@ -4,9 +4,13 @@ import {mysql,read} from '../server/db.mjs';
 import {api} from '../shared/api.mjs';
 import {initAdmin} from '../shared/admin.mjs';
 import app from '../dist/server/index.js';
-const meta=JSON.parse(read('data/catalog.json'));
+import {upgradeEdition,editionRows,editionOps} from '../shared/edition.mjs';
+const meta=JSON.parse(read('data/edition.json'));
 const sql=process.env.DB_DRIVER==='mysql',db=sql?mysql():new DatabaseSync(':memory:');
-if(sql){db.managed=true;await initAdmin(db)}
+if(sql){
+ db.managed=true;await initAdmin(db);
+ await upgradeEdition(db,async include=>editionOps(await editionRows(meta,JSON.parse(read('data/questions.json')),include),db.kind,true));
+}
 else db.exec('pragma foreign_keys=on;'+read('drizzle/0000_initial.sql'));
 const DB={prepare(s){
  const stmt=db.prepare(s),wrap=args=>({bind:(...p)=>wrap(p),all:async()=>({results:stmt.all(...args)}),first:async()=>stmt.get(...args),run:()=>stmt.run(...args)});
@@ -26,6 +30,7 @@ async function call(path,data,expected=200,cookies=jar,from=origin){
 }
 const exec=async(s,p=[])=>sql?db.batch([[s,p]]):db.prepare(s).run(...p);
 const catalog=await call('catalog');assert(!catalog.admin&&!catalog.editable);
+assert.equal(catalog.docs.filter(d=>d.id<=50).length,50);assert.equal(catalog.dim,92);
 for(const p of ['versions?id=1','chunk?id=3','evaluate'])await call(p,null,403);
 for(const p of ['log','rows?table=source','trash'])await call('admin/'+p,null,401);
 assert(!('acq' in await call('stats')));
@@ -36,6 +41,11 @@ await call('admin/login',{},403);
 await exec('insert into admin_device(device_id,label) values(?,?)',[device.id,'测试设备']);
 await call('admin/login',{},403,jar,'https://other.invalid');await call('admin/login',{});
 assert((await call('catalog')).editable);
+assert.equal((await call('versions?id=1'))[0].no,4);
+assert.equal((await call('versions?id=50')).length,1);
+assert.equal((await call('admin/log?doc=1')).rows[0].actor,'资料编校');
+assert.equal((await call('chunk?id=10001')).vec.length,92);
+assert.equal((await call('trace?id=1')).hits[0].version,3);
 await call('admin/log',null,401,{'sid':jar['__Host-yj_admin']});
 await call('admin/rows?table=admin_session',null,400);
 await call('admin/row',{note:'x',entity:'admin_log',action:'delete'},409);

@@ -1,5 +1,5 @@
 import {adminApi,signedIn} from './admin.mjs';
-import {modes,search,evaluate} from './search.mjs';
+import {modes,search,evaluate,subjects} from './search.mjs';
 import {versions,stats,inspect,trace,publish,makeId} from './records.mjs';
 const sql={
   chunks:`select c.chunk_id,c.doc_id,c.seq_no,c.content,c.section_path,c.para_no,c.char_start,c.char_end,d.title,d.category,d.pub_date,
@@ -10,7 +10,7 @@ const sql={
  join document d on d.doc_id=c.doc_id
  join doc_version vv on vv.doc_id=c.doc_id and vv.version_no=c.version_no
  join v_chunk_citation v on v.chunk_id=c.chunk_id
- left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id=1 and b.status='成功'
+ left join chunk_embedding b on b.chunk_id=c.chunk_id and b.config_id in (1,4) and b.status='成功'
  left join embedding_vector e on e.config_id=b.config_id and e.input_digest=b.input_digest
  where d.kb_id=1 and vv.status='成功' order by d.doc_id,c.seq_no`,
 
@@ -26,15 +26,16 @@ export async function readCorpus(db,metadata,snapshot=0){
  const aggregate=db.kind==='MySQL'?'json_objectagg':'json_group_object';
  const q=sql.chunks.replace(' e.vec',' e.vec,(select '+aggregate+'(k.term,k.term_freq) from chunk_keyword k where k.chunk_id=c.chunk_id) as weights');
  const [chunks,labels]=await Promise.all([db.all(scope(q),params),db.all(sql.questions)]);
- const qMap=new Map(),seen=new Map();
+ const qMap=new Map(),seen=new Map(),active=new Set(chunks.map(c=>+c.chunk_id));
  for(const t of labels){
+   if(!active.has(+t.chunk_id))continue;
    if(!qMap.has(+t.question_id))qMap.set(+t.question_id,{id:+t.question_id,q:t.question_text,ids:[]});
    qMap.get(+t.question_id).ids.push(+t.chunk_id);
  }
  const rows=chunks.map(c=>{
    const id=+c.chunk_id,docId=+c.doc_id,tf=JSON.parse(c.weights||'{}'),meta=metadata.find(d=>d.id===docId);
    if(snapshot){const cfg=JSON.parse(c.parse_config||'{}');c.title=cfg.title||meta?.title||c.title;c.category=cfg.category||meta?.category||c.category}
-   if(!seen.has(docId))seen.set(docId,{id:docId,name:c.title.split(' · ')[0],title:c.title,place:meta?.place||'',category:c.category,source:c.url,origin:c.sources,author:c.authors,version:+c.version_no,date:c.pub_date,sections:[]});
+   if(!seen.has(docId))seen.set(docId,{id:docId,name:c.title.split(' · ')[0],title:c.title,place:meta?.place||'',extra:JSON.parse(c.parse_config||'{}').extra,category:c.category,source:c.url,origin:c.sources,author:c.authors,version:+c.version_no,date:c.pub_date,sections:[]});
    const s={id,docId,category:c.category,heading:c.section_path,text:c.content,loc:c.locator,seq:+c.seq_no,version:+c.version_no,start:+c.char_start,end:+c.char_end};
    seen.get(docId).sections.push(s);
    return {...s,tf,length:Object.values(tf).reduce((a,b)=>a+b,0),vec:typeof c.vec==='string'?JSON.parse(c.vec):c.vec||[]};
@@ -42,7 +43,7 @@ export async function readCorpus(db,metadata,snapshot=0){
  return {rows,docs:[...seen.values()],tests:[...qMap.values()]};
 }
 export function chooseEvidence(q,hits,corpus,metadata){
- const {rows}=corpus, v=metadata.filter(d=>[d.name,...d.aliases.split(' ')].some(t=>q.includes(t))).map(d=>d.id);
+ const {rows}=corpus, v=subjects(q,metadata);
  const relevant=hits.filter(h=>!v.length||v.includes(h.docId)||!metadata.some(m=>m.id===h.docId)&&h.kw>5);
  if(!relevant.length||(!v.length&&relevant[0].kw<2.3&&relevant[0].sim<0.43))return [];
  const selected=[],used=new Set();
@@ -148,7 +149,7 @@ export async function api(req,db,metadata,env={}){
  }
  if(path==='/api/catalog'&&method==='GET'){
     const c=await readCorpus(db,metadata);
-    const [n]=await db.all('select (select count(*) from doc_version) as n,(select count(*) from chunk) as fragments,(select dimension from embedding_config where config_id=1) as dim');
+    const [n]=await db.all('select (select count(*) from doc_version) as n,(select count(*) from chunk) as fragments,(select max(dimension) from embedding_config where config_id in (1,4)) as dim');
     const topics=(await db.all('select topic_name from topic order by topic_name')).map(x=>x.topic_name);
     return json({managed:!!managed,admin:admin?.label||'',editable,model:modelOf(env),groups:topics,versions:+n.n,total:+n.fragments,dim:+n.dim,docs:c.docs,tests:c.tests.length,chunks:c.rows.length,db:db.kind,llm:!!modelOf(env)},200,user.headers);
  }
@@ -186,7 +187,8 @@ export async function api(req,db,metadata,env={}){
  const start=Date.now(),time=dateString(),rid=makeId();
  const [c,acc]=await Promise.all([readCorpus(db,metadata,snapshot),db.all("select display_name,account_status from app_user where user_id=?",[user.id])]);
  if(acc.length&&(acc[0].display_name!==user.name||acc[0].account_status!=='正常'))return out('当前会话不可用',403);
- const hits=search(q,c.rows,metadata,mode,category,top),ev=chooseEvidence(q,hits,c,metadata);
+ const index=snapshot?metadata.slice(0,36):metadata;
+ const hits=search(q,c.rows,index,mode,category,top),ev=chooseEvidence(q,hits,c,index);
  if(path==='/api/context'){
   return json({question:q,mode,snapshot,context:ev.map((e,i)=>{const d=c.docs.find(d=>d.id===e.docId);return {number:i+1,document:d.title,docId:d.id,version:e.version,chunkId:e.id,source:d.source,heading:e.heading,text:e.text,start:e.start,end:e.end}})},200,user.headers);
  }
@@ -194,7 +196,7 @@ export async function api(req,db,metadata,env={}){
  const test=c.tests.find(t=>t.q===q),ops=[];
  if(!acc.length)ops.push([db.kind==='MySQL'?'insert ignore into app_user(user_id,display_name) values(?,?)':'insert or ignore into app_user(user_id,display_name) values(?,?)',owner]);
  ops.push([`insert into search_request(request_id,user_id,kb_id,embed_config_id,question_id,query_text,search_mode,filters,tokenizer_config,channel_k,rrf_k,top_n,exec_status,requested_at,elapsed_ms)
- values(?,?,1,?,?,?,?,?,'中文双字词',20,?,?,'成功',?,?)`,[rid,user.id,mode==='关键词'?null:1,test?.id??null,q,mode,JSON.stringify({category,snapshot}),mode==='混合'?60:null,top,time,ms]]);
+ values(?,?,1,?,?,?,?,?,'中文双字词',20,?,?,'成功',?,?)`,[rid,user.id,mode==='关键词'?null:index.length>=50?4:1,test?.id??null,q,mode,JSON.stringify({category,snapshot}),mode==='混合'?60:null,top,time,ms]]);
  const cites=ans.ev.map(e=>e.id);
  for(const h of hits)ops.push([`insert into search_result(request_id,chunk_id,kw_rank,vec_rank,kw_score,vec_distance,final_rank,in_context,origin)
  values(?,?,?,?,?,?,?,?,'检索命中')`,[rid,h.chunkId,h.kwRank,h.vecRank,h.kwRank?+h.kw.toFixed(6):null,h.vecRank?1-h.sim:null,h.rank,Number(ev.some(e=>e.id===h.chunkId))]]);
