@@ -10,23 +10,28 @@ for(const [name,type] of Object.entries({'index.html':'text/html; charset=utf-8'
  assets[name==='index.html'?'/':'/'+name]=[type,readFileSync('public/'+name,type==='image/jpeg'?'base64':'utf8')];
 }
 const shared=read('shared/search.mjs').replaceAll('export ','');
-const service=(read('shared/records.mjs')+'\n'+read('shared/edition.mjs')+'\n'+read('shared/admin.mjs')+'\n'+read('shared/api.mjs')).replace(/^import .*$/gm,'').replaceAll('export ','');
+const verify='\n;(function(){\n'+shared+'\nwindow.runReview=review;\n})();';
+assets['/admin.js'][1]+=verify;
+const service=(read('shared/records.mjs')+'\n'+read('shared/edition.mjs')+'\n'+read('shared/admin.mjs')+'\n'+read('shared/api.mjs')).replace(/^(?:import |export \{).*$/gm,'').replaceAll('export ','');
 const worker=read('worker/index.js').replace(/^import .*$/gm,'');
 const edition=JSON.parse(read('data/edition.json')),questions=JSON.parse(read('data/questions.json'));
 const changes=editionOps(await editionRows(edition,questions),'Cloudflare D1',true);
-const metadata=edition.map(({id,name,place,aliases,locationChunk,title,category})=>({id,name,place,aliases,locationChunk,title,category}));
+const studies=JSON.parse(read('data/studies.json'));
+const studyChanges=editionOps(await editionRows(edition,[],undefined,studies),'Cloudflare D1',true);
+const metadata=edition.map(({id,name,place,aliases,locationChunk,title,category,year})=>({id,name,place,aliases,locationChunk,title,category,year,kind:studies[id-1].kind}));
 const seed=read('generated/seed.json');
-const out=shared+'\n'+service+'\nconst assets='+JSON.stringify(assets)+';\nconst metadata='+JSON.stringify(metadata)+';\nconst changes='+JSON.stringify(changes)+',edition='+JSON.stringify(edition)+',questions='+JSON.stringify(questions)+';\nconst seed='+seed+';\n'+worker;
+const out=shared+'\n'+service+'\nconst assets='+JSON.stringify(assets)+';\nconst metadata='+JSON.stringify(metadata)+';\nconst studyChanges='+JSON.stringify(studyChanges)+',changes='+JSON.stringify(changes)+',edition='+JSON.stringify(edition)+',questions='+JSON.stringify(questions)+';\nconst seed='+seed+';\n'+worker;
 mkdirSync('dist/server',{recursive:true});
 writeFileSync('dist/server/index.js',out);
+writeFileSync('dist/server/admin.js',assets['/admin.js'][1]);
 if(existsSync('.openai/hosting.json')){mkdirSync('dist/.openai',{recursive:true});cpSync('.openai/hosting.json','dist/.openai/hosting.json')}
 cpSync('drizzle','dist/drizzle',{recursive:true});
 const browser=read('scripts/browser.js').replace('/*__SCHEMA__*/null',()=>JSON.stringify(read('drizzle/0000_initial.sql')));
 const inline=code=>'<script>'+code.replaceAll('</script','<\\/script')+'\n</script>\n';
 function page(offline){
- const source=offline?browser.replace('/*__EDITION__*/null',()=>JSON.stringify([edition,questions])).replace('/*__SEED__*/null',()=>seed).replace('/*__WASM__*/null',()=>JSON.stringify(readFileSync('vendor/sql-wasm.wasm','base64'))):browser;
+ const source=offline?browser.replace('/*__STUDIES__*/null',()=>JSON.stringify(studies)).replace('/*__EDITION__*/null',()=>JSON.stringify([edition,questions])).replace('/*__SEED__*/null',()=>seed).replace('/*__WASM__*/null',()=>JSON.stringify(readFileSync('vendor/sql-wasm.wasm','base64'))):browser;
  const deps=offline?inline(read('vendor/sql-wasm.js')):'<script src="./vendor/sql-wasm.js"></script>';
- const scripts=deps+inline('(function(){\n'+shared+'\n'+service+'\nconst metadata='+JSON.stringify(metadata)+';\n'+source+'\n})();');
+ const scripts=deps+inline('(function(){\n'+shared+'\n'+service+'\nconst metadata='+JSON.stringify(metadata)+';\n'+source+'\nwindow.runReview=review;\n})();');
  const app=offline?inline(read('public/app.js')):'<script src="./public/app.js" defer></script>';
  return read('public/index.html').replace('<script src="./admin.js" defer></script>','').replace('<script src="./app.js" defer></script>',()=>scripts+app);
 }

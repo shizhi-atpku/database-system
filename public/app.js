@@ -37,11 +37,11 @@ const empty=s=>'<div class="blank">'+esc(s)+'</div>';
 const pct=n=>(100*n).toFixed(1)+'%';
 const doc=id=>cat.docs.find(d=>d.id===+id);
 const sel=(id,a,v,label)=>'<select id="'+id+'" aria-label="'+label+'">'+opts(a,v)+'</select>';
-const names=()=>cat.docs.map(d=>[d.id,d.name]);
+const names=()=>cat.docs.map(d=>[d.id,d.title]);
 const hash=()=>location.hash.slice(1).split('/');
 const main=$('main'),modal=$('modal');
 let cat,active,ver=[],current,traceData,set='',routeID=0,group='',filter='',mode='混合',topN=6,snapshot=0,style='简答',question='',busy=false;
-const prompts=['龙门石窟在哪里？','宣纸用什么原料制作？','福建土楼与开平碉楼怎样发挥防御功能？'];
+const prompts=['莫高窟藏经洞是哪一年发现的？','宣纸用什么原料制作，为什么适合书画？','福建土楼与开平碉楼怎样发挥防御功能？'];
 async function call(path,data,method){
  const opt={method:method||(data?'POST':'GET'),headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined};
  const res=await (window.localRequest||fetch)('/api/'+path,opt);
@@ -75,7 +75,7 @@ function sectionHeading(h,action=''){
 function home(){
  const choices=themes.filter(x=>cat.docs.some(d=>d.category===x));
  const leads=[1,12,22,32,35,9].map(doc).filter(Boolean);
- const picks=cat.docs.filter(d=>d.id>36&&d.id<=100).slice(0,3);
+ const picks=[51,62,96,37,38,39].map(doc).filter(Boolean).slice(0,3);
  const selection=[...picks,...leads,...cat.docs].filter((x,i,a)=>a.indexOf(x)===i).slice(0,6);
  return '<div class="hero"><div class="heroInner"><h1>文化遗产问答</h1>'+askForm()+
  '<small class="notice">'+(cat.llm?esc(cat.model==='deepseek-flash'?'DeepSeek':cat.model)+' 将接收问题和引文，请勿输入隐私信息。':'本地文献检索 · 原文摘编')+'</small></div></div>'+
@@ -83,27 +83,37 @@ function home(){
  '<div class="shelves">'+choices.map(x=>link('#library/'+encodeURIComponent(x),'<span class="cover"><i class="thumb t'+themes.indexOf(x)+'"></i></span><strong>'+esc(x)+icon('go')+'</strong><small>'+cat.docs.filter(d=>d.category===x).length+' 篇文献</small>','feature')).join('')+'</div>'+
  sectionHeading('文献选读',link('#library','文献库 · '+cat.docs.length+' 篇 '+icon('go'),'ink'))+
  '<div class="selections">'+selection.map(d=>link('#read/'+d.id,'<div><small>'+esc(d.category)+(d.place?'　/　'+esc(d.place):'')+'</small><b>'+esc(d.title)+'</b></div>'+icon('go'),'pick')).join('')+'</div>'+
- (guest()?'':'<div class="tools">'+link('#versions','版本记录 · '+cat.versions+icon('go'))+link('#intake','采集记录 '+icon('go'))+link('#eval','检索评测 '+icon('go'))+'</div>');
+ (guest()?'':'<div class="tools">'+btn('demo','藏经洞 · 更新前后')+link('#versions','版本记录 · '+cat.versions+icon('go'))+link('#intake','采集记录 '+icon('go'))+link('#eval','检索评测 '+icon('go'))+'</div>');
 }
 function source(d){
  const whc=/^https:\/\/whc\.unesco\.org\//.test(d.source||''),ich=/^https:\/\/ich\.unesco\.org\//.test(d.source||'');
- return ext(d.source,whc?'联合国教科文组织 · 世界遗产中心':ich?'联合国教科文组织 · 非物质文化遗产':d.origin||'资料来源')+(d.extra?'<br>'+ext(d.extra[1],d.extra[0]):'');
+ const label=whc?'联合国教科文组织 · 世界遗产中心':ich?'联合国教科文组织 · 非物质文化遗产':d.publisher||d.origin||'资料来源';
+ return ext(d.source,label)+(d.extra?'<br>'+ext(d.extra[1],d.extra[0]):'')+(d.peer?'<br>'+ext(d.peer[1],d.peer[0]):'');
 }
 function readPage(d,no){
  if(!d)return empty('这篇文献已下架或不存在。')+link('#library','返回文献库','button');
- const next=cat.docs.filter(x=>x.category===d.category&&x.id!==d.id).slice(0,4);
+ const pair=cat.docs.filter(x=>x.id!==d.id&&x.project===d.project&&d.project);
+ const next=cat.docs.filter(x=>x.category===d.category&&x.id!==d.id&&!pair.includes(x)).slice(0,3);
+ const cite=(s,i)=>s.ref===undefined||d.sections[i+1]?.ref===s.ref?'':'<div class="refsrc">'+(s.ref===0?ext(d.source,d.publisher):ext(d.extra[1],d.extra[0])+(s.ref===2?'　'+ext(d.peer[1],d.peer[0]):''))+'</div>';
+ const more=s=>s.heading.endsWith('（续）'),num=i=>d.sections.slice(0,i+1).filter(x=>!more(x)).length;
+ const jump=(s,i)=>more(s)?'':link('#read/'+d.id+'/'+s.id,'<em>'+String(num(i)).padStart(2,'0')+'</em>'+esc(s.heading),+no===s.id?'here':'');
+ const related=(label,items)=>items.length?'<h3>'+label+'</h3>'+items.map(o=>link('#read/'+o.id,esc(o.title)+icon('go'),'line')).join(''):'';
  return '<div class="readTop">'+link('#library','文献库')+' / '+link('#library/'+encodeURIComponent(d.category),esc(d.category))+'</div>'+
- '<div class="reading"><div><h1>'+esc(d.title)+'</h1><p class="byline">'+esc([d.place,'v'+d.version,d.sections.length+' 节'].filter(Boolean).join('　·　'))+'</p>'+
- d.sections.map(s=>'<article tabindex="-1" id="part'+s.id+'" class="'+(+no===s.id?'focusText':'')+'"><h2>'+esc(s.heading)+'</h2><p class="prose">'+esc(s.text)+'</p></article>').join('')+
+ '<div class="reading"><div><h1>'+esc(d.title)+'</h1><p class="byline">'+esc([d.place,d.kind,d.year&&d.year+' 年列入','v'+d.version].filter(Boolean).join('　·　'))+'</p>'+
+ '<details class="toc compact"><summary>本文目录</summary>'+d.sections.map(jump).join('')+'</details>'+
+ d.sections.map((s,i)=>'<article tabindex="-1" id="part'+s.id+'" class="'+(+no===s.id?'focusText ':'')+(more(s)?'continued':'')+'">'+(more(s)?'':'<h2><em>'+String(num(i)).padStart(2,'0')+'</em>'+esc(s.heading)+'</h2>')+'<p class="prose">'+esc(s.text)+'</p>'+cite(s,i)+'</article>').join('')+
  '<div class="origin"><small>参考资料</small>'+source(d)+'</div></div><div class="related">'+btn('prompt','围绕本文提问 '+icon('go'),d.name+'有哪些特点？','primary')+
- (guest()?'':link('#versions/'+d.id,'版本记录 '+icon('go'),'line'))+
- (next.length?'<h3>同一专题</h3>'+next.map(o=>link('#read/'+o.id,esc(o.name)+icon('go'),'line')).join(''):'')+'</div></div>';
+ (guest()?'':link('#versions/'+d.id,'版本记录 '+icon('go'),'line'))+related('同一遗产 · 不同资料',pair)+
+ '<div class="toc desktop"><h3>本文目录</h3>'+d.sections.map(jump).join('')+'</div>'+related('同一专题',next)+'</div></div>';
 }
+let facets={},limit=12;
+const areas=d=>(d.place||'').split(' · ').filter((s,i)=>i===0||['沈阳','江西','湖北','贵州','吉林','哈萨克斯坦','吉尔吉斯斯坦'].includes(s));
 function cards(){
- const docs=cat.docs.filter(d=>(!filter||filter===d.category)&&(!set||[d.title,d.place,d.category,...d.sections.map(s=>s.heading+s.text)].join(' ').includes(set)));
+ const docs=cat.docs.filter(d=>(!filter||filter===d.category)&&(!facets.area||areas(d).includes(facets.area))&&(!facets.kind||d.kind===facets.kind)&&(!facets.year||String(d.year)===facets.year)&&(!facets.form||d.form===facets.form)&&(!set||[d.title,d.place,d.category,d.publisher,...d.sections.map(s=>s.heading+s.text)].join(' ').toLowerCase().includes(set.toLowerCase())));
  const label=$('matches');if(label)label.textContent=docs.length+' 篇';
- return docs.length?docs.map(d=>'<div class="item">'+link('#read/'+d.id,'<div><small>'+esc([d.category,d.place].filter(Boolean).join('　/　'))+'　·　v'+d.version+'</small><h2>'+esc(d.title)+'</h2><p>'+esc(d.sections[0].text)+'</p></div>'+icon('go'),'docLink')+
- (guest()?'':'<div class="row">'+link('#versions/'+d.id,'版本记录','ink')+link('#chunks/'+d.id,'分段与索引','ink')+'</div>')+'</div>').join(''):empty('找不到相符的文献。请换个关键词或专题。');
+ return docs.length?docs.slice(0,limit).map(d=>'<div class="item">'+link('#read/'+d.id,'<div class="feature mini" aria-hidden="true"><i class="thumb t'+themes.indexOf(d.category)+'"></i></div><div class="summary"><small>'+esc([d.place,d.year&&d.year+' 年',d.form].filter(Boolean).join('　/　'))+'</small><h2>'+esc(d.title)+'</h2><p>'+esc(d.sections[0].text)+'</p></div>'+icon('go'),'docLink')+
+ (guest()?'':'<div class="row">'+link('#versions/'+d.id,'版本记录 · v'+d.version,'ink')+link('#chunks/'+d.id,'分段与索引','ink')+'</div>')+'</div>').join('')+
+ (limit<docs.length?btn('more','继续浏览 · 还剩 '+(docs.length-limit)+' 篇','','moreDocs'):''):empty('没有匹配的文献。')+btn('resetFilters','清除筛选');
 }
 function editLink(d){
  if(guest()||d?.removed)return '';
@@ -112,8 +122,11 @@ function editLink(d){
 function library(topic){
  let fromUrl='';try{fromUrl=decodeURIComponent(topic||'')}catch{}
  filter=cat.groups.includes(fromUrl)?fromUrl:'';set='';
+ facets={};limit=12;
+ const facet=(key,label,items)=>sel('by'+key,[['',label],...[...new Set(items.filter(Boolean))].sort((a,b)=>String(a).localeCompare(String(b),'zh'))],'',label);
  const count=cat.docs.filter(d=>!filter||filter===d.category).length;
- return title('文献库','',editLink())+'<div class="row filters">'+icon('search')+'<input type="search" id="filter" placeholder="搜索题名、地点或正文" aria-label="查找文献"><span id="matches">'+count+' 篇</span></div><div class="row subjects">'+['',...cat.groups].map(x=>link(x?'#library/'+encodeURIComponent(x):'#library',esc(x||'全部'),x===filter?'sel':'')).join('')+'</div><div id="cards" class="libraryList">'+cards()+'</div>';
+ return title('文献库','',editLink())+'<div class="filterBar"><div class="row filters">'+icon('search')+'<input type="search" id="filter" placeholder="搜索题名、地点或正文" aria-label="查找文献"><span id="matches">'+count+' 篇</span></div>'+
+ facet('area','全部地区',cat.docs.flatMap(areas))+facet('kind','遗产类型',cat.docs.map(d=>d.kind))+facet('year','列入年份',cat.docs.map(d=>d.year))+facet('form','资料类型',cat.docs.map(d=>d.form))+btn('resetFilters','重置','','plain')+'</div><div class="row subjects">'+['',...cat.groups].map(x=>btn('subject',esc(x||'全部'),x,x===filter?'sel':'')).join('')+'</div><div id="cards" class="libraryList">'+cards()+'</div>';
 }
 function chunks(d){
  return title('分段与索引','片段绑定具体版本，字符位置以全文开头为 0，右端不含。',sel('doc',names(),d.id,'文献'))+
@@ -128,16 +141,25 @@ function diff(v,other,tag){
  '<details><summary>原件与正文摘要</summary><code>'+esc(v.file)+'<br>'+esc(v.digest)+'</code></details>'+
  (v.to&&cat.editable&&!current.removed?btn('restore','恢复为新版本',v.no):'')+'</div>';
 }
-function versionsPage(d,vs,no,base){
+function versionsPage(d,vs,no,base,info){
  current=d;ver=vs;
  const right=ver.find(x=>x.no===+no)||ver[0],left=ver.find(x=>x.no===+base)||ver.find(x=>x.no<right.no)||ver[1];
  const list=ver.map(v=>[v.no,'v'+v.no+' · '+v.reason]);
  return title('版本记录','恢复旧稿时会新建一个版本。',d.removed?link('#admin/trash','回到回收站','button'):sel('doc',names(),d.id,'选择文献'))+
  box(esc(d.title),'<p>'+(d.removed?'已下架，仅供历史核对':source(d))+'</p><div class="timeline">'+[...ver].reverse().map(v=>btn('version','<b>v'+v.no+'　'+esc(v.reason)+'</b><small>'+esc(v.from.slice(0,10))+' · '+v.sections.length+' 段'+(v.to?'':' · 当前')+'</small>',v.no,'step '+(v===right?'on':''))).join('')+'</div>','<div class="row">'+(cat.admin?link('#log/document/'+d.id,'本篇日志','ink')+(d.removed?badge('已删除'):btn('deleteDoc','删除',d.id,'plain warn')):'')+editLink(d)+'</div>')+
- '<div class="row compare">'+(left?sel('left',list,left.no,'基准版本')+icon('go'):'')+sel('right',list,right.no,'对照版本')+
+ impactView(info)+'<div class="row compare">'+(left?sel('left',list,left.no,'基准版本')+icon('go'):'')+sel('right',list,right.no,'对照版本')+
  (left?(left.digest===right.digest?badge('正文相同，可核对分段与题录'):'<small><del>移除</del>　<ins>新增</ins>　按句对照</small>'):'')+
  (d.id===1&&right.no<=3?link('#trace/'+(right.no===1?43:right.no===2?44:1),'看归档回答 '+icon('go'),'ink'):'')+'</div>'+
  '<div class="'+(left?'twins':'')+'">'+(left?diff(left,right,'del'):'')+diff(right,left,'ins')+'</div>';
+}
+function compareQuote(s){
+ const d=doc(s.docId),lines=d?.sections||[];
+ const found=lines.find(x=>x.text===s.text)||lines.find(x=>x.heading===s.heading);
+ const h=found?'对照引文':'未找到同名段落';
+ const changes=(x,y,tag)=>x.split(/(?<=[。，；！？])/u).map(p=>y.includes(p)?esc(p):'<'+tag+'>'+esc(p)+'</'+tag+'>').join('');
+ pop(h,'<h3>'+esc(s.heading)+'</h3><div class="compareQuote"><small>引用时 · v'+s.version+'</small><p>'+changes(s.text,found?.text||'','del')+'</p>'+
+ (found?'<small>当前 · v'+d.version+'</small><p>'+changes(found.text,s.text,'ins')+'</p>':'<p>原段落可能被拆分、移除或更名。</p>')+'</div>'+
+ (d?link('#read/'+d.id+(found?'/'+found.id:''),'阅读当前文献 '+icon('go'),'ink'):''));
 }
 function result(t,num){
  traceData=t;
@@ -145,8 +167,8 @@ function result(t,num){
  const sources=a.cites.map(x=>t.hits.find(h=>h.chunkId===x.id));
  const refs=sources.map((s,i)=>{
   const d=doc(s.docId),same=d&&d.version===s.version;
-  return '<article id="ref'+(i+1)+'" tabindex="-1"><div class="bar"><h3>['+(i+1)+'] '+esc(s.title.split(' · ')[0])+' · '+esc(s.heading)+'</h3>'+badge('v'+s.version)+'</div><p class="prose">'+esc([...s.text].slice(a.cites[i].from,a.cites[i].to).join(''))+'</p><div class="row">'+
-  (d?link('#read/'+s.docId+(same?'/'+s.chunkId:''),same?'定位原文':'当前版本','ink'):'')+ext(s.source,'参考来源')+
+  return '<article id="ref'+(i+1)+'" tabindex="-1"><div class="bar"><h3>['+(i+1)+'] '+esc(s.title.split(' · ')[0])+' · '+esc(s.heading)+'</h3>'+badge('引自 v'+s.version)+'</div><div class="refstate">'+(same?'当前版本':d?'已更新至 v'+d.version+'　'+btn('compareQuote','对照引文',s.chunkId,'plain'):'文献已下架 · 保留引用')+'</div><p class="prose">'+esc([...s.text].slice(a.cites[i].from,a.cites[i].to).join(''))+'</p><div class="row">'+
+  (d?link('#read/'+s.docId+(same?'/'+s.chunkId:''),same?'定位原文':'当前版本','ink'):'')+(s.ref?ext(s.extra[1],s.extra[0])+(s.ref===2?ext(s.peer[1],s.peer[0]):''):ext(s.source,'参考来源')+(s.ref===undefined&&s.extra?ext(s.extra[1],s.extra[0]):''))+
   (guest()?'':btn('inspect','片段 #'+s.chunkId,s.chunkId)+link('#versions/'+s.docId+'/'+s.version,'版本记录','ink'))+'</div></article>';
  }).join('');
  const answer=esc(a.answer).replace(/\[(\d+)\]/g,(tag,n)=>sources[n-1]?btn('cite',tag,n,'inlineRef'):tag);
@@ -155,17 +177,35 @@ function result(t,num){
  '<div class="grid result"><div>'+box('回答',
  '<div class="row">'+t.rounds.map(x=>link('#trace/'+t.id+'/'+x.round,'第 '+x.round+' 轮',x===a?'badge':'ink')).join('')+badge(a.type||a.status)+'</div><div class="answer">'+answer+'</div>'+
  (guest()?'':'<small>'+esc([a.prompt,a.model||'无外部模型',a.time+' UTC'].join('　·　'))+'</small>')+
- '<div class="row actions">'+btn('repeat','用当前资料再查')+(!t.example&&sources.length?btn('again',cat.llm?'再生成一轮':'追加摘编轮次'):'')+'</div>'+
+ '<div class="row actions">'+(t.example&&!guest()?btn('demo','藏经洞 · 更新前后'):'')+btn('repeat','用当前资料再查')+(!t.example&&sources.length?btn('again',cat.llm?'再生成一轮':'追加摘编轮次'):'')+'</div>'+
  '<details><summary>模型输入与证据编号</summary>'+btn('copy',icon('copy')+'复制上下文 JSON')+'<pre>'+esc(contextJSON(t))+'</pre></details>')+
  (!guest()&&t.example&&[43,44,1].includes(t.id)?example():'')+'</div><div>'+box('引用证据　'+sources.length,refs||empty('该轮没有可引用的材料。'))+'</div></div>'+(guest()?'':
  box('检索结果 · '+t.hits.length+' 条',t.hits.length?tbl('名次|片段与版本|关键词排名 / 分数|向量排名 / 相似度|进入上下文',t.hits.map(h=>[h.rank,btn('inspect',esc(h.title.split(' · ')[0])+' · '+esc(h.heading)+' / v'+h.version,h.chunkId,'plain'),h.kwRank?h.kwRank+' / '+h.kw.toFixed(3):'—',h.vecRank?h.vecRank+' / '+h.sim.toFixed(3):'—',h.used?badge('已选'):'—'])):empty('没有命中的候选')));
 }
 function contextJSON(t){
- return JSON.stringify({question:t.q,requestId:t.id,context:t.hits.filter(s=>s.used).map((s,i)=>({number:i+1,document:s.title,docId:s.docId,version:s.version,chunkId:s.chunkId,source:s.source,sha256:s.digest,heading:s.heading,text:s.text,start:s.start,end:s.end}))},null,2);
+ return JSON.stringify({question:t.q,requestId:t.id,context:t.hits.filter(s=>s.used).map((s,i)=>({number:i+1,document:s.title,docId:s.docId,version:s.version,chunkId:s.chunkId,source:s.ref?s.extra[1]:s.source,peer:s.ref===2?s.peer[1]:undefined,sha256:s.digest,heading:s.heading,text:s.text,start:s.start,end:s.end}))},null,2);
 }
 function historyPage(items){
  return title('回答与引用','本浏览器最近 30 条提问',items.length?btn('clear','清除我的记录'):'')+
  '<div class="grid"><div>'+box('我的提问',items.map(x=>link('#trace/'+x.id,'<span><small>'+esc(x.time)+' UTC · '+x.mode+' · '+x.round+' 轮</small>'+esc(x.q)+'</span>'+icon('go'),'line')).join('')||empty('提问后可在这里逐轮回看。'))+'</div>'+example()+'</div>';
+}
+const relations=[["document","knowledge_base","kb_id","kb_id"],["authorship","document","doc_id","doc_id"],["authorship","agent","agent_id","agent_id"],["doc_version","document","doc_id","doc_id"],["doc_version","source_file","file_uri","file_uri"],["acquisition","source","source_id","source_id"],["acquisition","document","doc_id","doc_id"],["acquisition","doc_version","doc_id, first_version_no","doc_id, version_no"],["chunk","doc_version","doc_id, version_no","doc_id, version_no"],["doc_topic","document","doc_id","doc_id"],["doc_topic","topic","topic_name","topic_name"],["chunk_topic","chunk","chunk_id","chunk_id"],["chunk_topic","topic","topic_name","topic_name"],["chunk_keyword","chunk","chunk_id","chunk_id"],["chunk_keyword","keyword","lang, term","lang, term"],["embedding_config","model_config","config_id","config_id"],["embedding_vector","embedding_config","config_id","config_id"],["chunk_embedding","chunk","chunk_id","chunk_id"],["chunk_embedding","embedding_config","config_id","config_id"],["chunk_embedding","embedding_vector","config_id, input_digest","config_id, input_digest"],["search_request","app_user","user_id","user_id"],["search_request","knowledge_base","kb_id","kb_id"],["search_request","embedding_config","embed_config_id","config_id"],["search_request","test_question","question_id","question_id"],["search_result","search_request","request_id","request_id"],["search_result","chunk","chunk_id","chunk_id"],["answer","search_request","request_id","request_id"],["answer","model_config","gen_config_id","config_id"],["citation","answer","request_id, round_no","request_id, round_no"],["citation","search_result","request_id, chunk_id","request_id, chunk_id"],["relevance_label","test_question","question_id","question_id"],["relevance_label","chunk","chunk_id","chunk_id"]];
+function relationView(name){
+ const item=n=>data.tables.find(t=>t.name===n),t=item(name);
+ const related=relations.filter(([a,b])=>a===name||b===name);
+ const side=left=>'<div class="neighbors"><small>'+(left?'引用本表':'本表引用')+'</small>'+related.filter(([a,b])=>(left?b:a)===name).map(([a,b,src,dest])=>{
+  const peer=item(left?a:b);
+  return btn('entity','<b>'+esc(peer.label)+'</b><small>'+esc(left?src:dest)+'</small>',peer.name,'neighbor');
+ }).join('')+'</div>';
+ return '<div class="erMap">'+side(true)+'<div class="central"><small>当前实体</small><h2>'+esc(t.label)+'</h2><code>'+t.name+'</code>'+btn('table','查看 '+t.cols.length+' 个字段',data.tables.indexOf(t))+'</div>'+side(false)+'</div>'+
+ '<details><summary>外键关系 · '+related.length+'</summary>'+tbl('引用表|外键|目标表|被引用字段',related.map(([a,b,src,dest])=>[item(a).label,esc(src),item(b).label,esc(dest)]))+'</details>';
+}
+function impactView(info){
+ if(!info?.totals.length)return '<p class="byline">未发现引用旧稿的回答。</p>';
+ return '<details class="auditImpact"><summary>历史回答影响分析 · '+info.totals.reduce((n,x)=>n+Number(x.review),0)+' 条需复核</summary>'+
+ '<p>按引用版本统计提问。原段落已改写、拆分或移除时标记复核，旧回答仍保留。仅公开示例和本人提问可打开。</p>'+
+ tbl('引用版本|历史提问|需复核',info.totals.map(x=>['v'+x.version,x.queries,x.review]))+
+ info.items.map(x=>link('#trace/'+x.id+'/'+x.round,'<small>v'+x.version+' · '+(+x.review?'需复核':'原文仍在')+'</small>'+esc(x.question)+icon('go'),'line')).join('')+'</details>';
 }
 function statsPage(k,s){
  const n=t=>s.tables.find(x=>x.name===t).count;
@@ -178,11 +218,14 @@ function statsPage(k,s){
  box('模型配置',tbl('配置|模型|用途|修订|距离度量',s.models.map(m=>[m.config_id,esc(m.model_name),esc(m.purpose),esc(m.revision),esc(m.distance_metric||'—')])))+
  box('给生成式 AI 的检索接口','<p>向服务端提交问题，返回带文献、版本、片段及原文位置的上下文。此接口不会写入回答历史。</p><pre>POST /api/context\nContent-Type: application/json\n\n{"q":"宣纸的原料有哪些？","mode":"混合","top":6}</pre>'+btn('sample','试运行接口'));
  return title('数据表','用户相关数据仅统计公共示例与本会话。')+
- '<div class="cards schema">'+s.tables.map((t,i)=>btn('table','<span>'+esc(t.label)+'<small>'+t.name+' · '+t.cols.length+' 个字段</small></span><b>'+t.count+'</b>',i,'line')).join('')+'</div>';
+ box('实体关系图','<div id="relation">'+relationView('doc_version')+'</div>',sel('entity',s.tables.map(t=>[t.name,t.label]),'doc_version','查看实体'))+
+ sectionHeading('全部业务表')+'<div class="cards schema">'+s.tables.map((t,i)=>btn('table','<span>'+esc(t.label)+'<small>'+t.name+' · '+t.cols.length+' 个字段</small></span><b>'+t.count+'</b>',i,'line')).join('')+'</div>';
 }
-function evaluation(e){
- return title('检索评测','按当前索引重跑 '+cat.tests+' 道标注题，以前三条结果为准。题目与词表同源，结果仅用于功能验证。',btn('reload','重新评测'))+
+function evaluation({metrics:e,checks}){
+ return title('检索评测','当前索引 · '+e[0].details.length+' 道标注题 · 取前三条候选',btn('reload','重新评测'))+
  '<div class="cards">'+e.map(s=>box(s.mode+'检索','<div class="big">'+pct(s.hit)+' <small>命中率</small></div><p>MRR@3　'+s.mrr.toFixed(3)+'　　 nDCG@3　'+s.ndcg.toFixed(3)+'</p>')).join('')+'</div>'+
+ box('留出题 · '+checks.filter(x=>x.ok&&x.set==='留出').length+' / 12　 回归题 · '+checks.filter(x=>x.ok&&x.set==='回归').length+' / 40','<p>核对送入模型的证据是否覆盖预期要点。预期为“无证据”时应拒答。此项不评价生成文字的准确性。</p>'+
+ tbl('类别|问题|预期证据|实际片段|结果',checks.slice(40).concat(checks.slice(0,40)).map(x=>[esc(x.set+' · '+x.kind),esc(x.q),esc(x.expect.join('、')||'无证据'),x.ids.map(id=>btn('inspect','#'+id,id,'plain')).join(' ')||'无证据',x.ok?badge('通过'):'需复核'])))+
  box('逐题核对','<p>各列显示首个相关片段的排名，横线表示前 3 项中未命中。标注绑定原片段，编辑资料后可能需要重新标注。</p>'+
  tbl('题目|标注片段|混合|关键词|语义',e[0].details.map((x,i)=>[btn('prompt',esc(x.q),x.q,'plain'),x.ids.map(id=>btn('inspect','#'+id,id,'plain')).join(' '),...e.map(m=>m.details[i].first||'—')])));
 }
@@ -196,6 +239,7 @@ async function route(){
  active=k;
  const d=doc(id)||cat.docs[0],selected=k==='trace'?'history':k==='read'?'library':k,page=nav[selected]||'管理员登录';
  document.body.classList.toggle('staff',!guest());
+ document.body.classList.toggle('console',!guest()&&['admin','log','versions','chunks','intake','models','eval','schema'].includes(k));
  document.body.classList.toggle('front',k==='home');
  $('nav').innerHTML=Object.entries(nav).map(([key,name])=>link('#'+key,name,key===selected?'active':'')).join('');
  $('toolbar').innerHTML=(window.localRequest?ext('https://yiji-heritage-114.pages.dev/','在线问答'):'')+(cat.admin?btn('logout','退出管理'):guest()?link('#admin',icon('lock')+'管理员','ink'):'');
@@ -213,19 +257,22 @@ async function route(){
   if(k==='chunks')markup=d?chunks(d):empty('暂无在库文献');
   if(k==='versions'){
    const target=Number(id)||d?.id;
-   const vs=target?await call('versions?id='+target):[];
+   const [vs,info]=target?await Promise.all([call('versions?id='+target),call('impact?id='+target)]):[[]];
    if(routeID!==seq)return;
    const v=vs[0];
    const item={...doc(target),id:target,title:v?.title,name:v?.title,version:v?.no,removed:!!v?.to};
-   markup=v?versionsPage(item,vs,no,base):empty('未找到文献版本。')+link('#library','返回文献库','button');
+   markup=v?versionsPage(item,vs,no,base,info):empty('未找到文献版本。')+link('#library','返回文献库','button');
   }
-  if(k==='trace')markup=result(await call('trace?id='+Number(id)),no);
+  if(k==='trace'){const [t,fresh]=await Promise.all([call('trace?id='+Number(id)),call('catalog')]);if(routeID!==seq)return;cat=fresh;markup=result(t,no)}
   if(k==='history')markup=historyPage(await call('history'));
-  if(k==='eval')markup=evaluation(await call('evaluate'));
+  if(k==='eval'){
+   const input=await call('evaluate?review=1'+(window.runReview?'&client=1':''));
+   markup=evaluation(window.runReview?window.runReview(input):input);
+  }
   if(['models','schema','intake'].includes(k))markup=statsPage(k,data=await call('stats'));
   if(routeID===seq){
    main.innerHTML=markup;
-   if(k==='read'&&no)document.querySelector('.focusText')?.focus();
+   if(k==='read'&&no){const item=document.querySelector('.focusText');item?.focus({preventScroll:true});item?.scrollIntoView({block:'center'})}
    if(k==='home'&&question)$('q')?.focus({preventScroll:true});
    const activeLink=document.querySelector('nav .active');if(activeLink)activeLink.setAttribute('aria-current','page');
   }
@@ -237,7 +284,7 @@ function part(s={heading:'',text:''}){
 function editor(add){
  pop(add?'录入新文献':'编辑 '+current.name+' · v'+current.version,'<form id="editor" data-add="'+Number(add)+'">'+
   '<div class="row"><input id="name" required maxlength="120" placeholder="文献题名" aria-label="文献题名" value="'+esc(add?'':current.title)+'">'+sel('category',cat.groups,add?'':current.category,'文献专题')+'</div><p>每个输入框对应一个片段。发布后重建索引，保留历史版本和引用。</p>'+
- '<div id="parts">'+(add?part():(ver.find(x=>x.no===current.version).sections.map(part).join('')))+'</div><div class="row">'+btn('part',icon('plus')+'添加片段')+'<small>最多 12 段，共 4000 字</small></div>'+
+ '<div id="parts">'+(add?part():(ver.find(x=>x.no===current.version).sections.map(part).join('')))+'</div><div class="row">'+btn('part',icon('plus')+'添加片段')+'<small>最多 20 段，共 4000 字</small></div>'+
  '<input id="note" placeholder="本次修改说明" required maxlength="200" aria-label="修改说明"><button type="submit" class="primary">发布'+(add?'文献':'新版本')+'</button></form>');
 }
 async function publishChange(body){
@@ -271,9 +318,11 @@ document.addEventListener('submit',async e=>{
   }
  }catch(err){if(modal.open){$('editorError')?.remove();modal.insertAdjacentHTML('afterbegin','<p id="editorError">'+esc(err.message)+'</p>');modal.scrollTop=0}else toast(err.message)}
 });
-document.addEventListener('input',e=>{if(e.target.id==='filter'){set=e.target.value.trim();$('cards').innerHTML=cards()}});
+document.addEventListener('input',e=>{if(e.target.id==='filter'){set=e.target.value.trim();limit=12;$('cards').innerHTML=cards()}});
 document.addEventListener('change',e=>{
  const {id,value}=e.target;
+ if(active==='library'&&id.startsWith('by')){facets[id.slice(2)]=value;limit=12;$('cards').innerHTML=cards()}
+ if(id==='entity')$('relation').innerHTML=relationView(value);
  if(id==='doc')goto(active+'/'+value);
 
  if(['left','right'].includes(id)){
@@ -288,6 +337,10 @@ document.addEventListener('click',async e=>{
  try{
   if(cat.managed)await manageClick(a,id);
   if(a==='close')modal.close();
+  if(a==='compareQuote')compareQuote(traceData.hits.find(h=>h.chunkId===+id));
+  if(a==='resetFilters')goto('library');
+  if(a==='more'){limit+=12;$('cards').innerHTML=cards()}
+  if(a==='subject'){filter=id;limit=12;document.querySelectorAll('.subjects button').forEach(x=>x.classList.toggle('sel',x===b));$('cards').innerHTML=cards()}
   if(a==='prefs'){$('options').hidden=!$('options').hidden;b.setAttribute('aria-expanded',String(!$('options').hidden))}
   if(a==='cite'){$('ref'+id)?.focus();$('ref'+id)?.scrollIntoView({block:'center'})}
   if(a==='help'&&guest())pop('如何核对回答','<ol><li>在工作台输入问题，可按专题筛选。选择“摘编”直接查阅原文。</li><li>在回答中查看引用编号、片段原文和版本号。文献库显示当前版本。</li><li>在“回答与引用”回看本浏览器的记录。请勿输入个人隐私。</li></ol><p>导读据联合国教科文组织名录等资料编写，专题配图为示意图。可在文末查看来源。</p>');
@@ -310,7 +363,15 @@ document.addEventListener('click',async e=>{
   if(a==='restore')pop('将 v'+id+' 恢复为新版本？','<p>原版本和旧回答会继续保留。后续检索使用恢复后的正文。</p>'+btn('restoreNow','确认恢复',id,'primary')+' '+btn('close','取消'));
   if(a==='restoreNow'){b.disabled=true;try{await publishChange({doc:current.id,base:current.version,restore:+id,note:'恢复 v'+id+' 为新版本'})}catch(e){modal.close();throw e}}
   if(a==='acq')document.querySelectorAll('[data-state]').forEach(el=>el.closest('tr').hidden=id!=='全部'&&id!==el.dataset.state);
-  if(a==='table'){const t=data.tables[id];pop(t.label+' · '+t.name,tbl('字段|含义',t.cols.map(([key,l])=>['<code>'+key+'</code>',l])))}
+  if(a==='entity'){$('relation').innerHTML=relationView(id);$('entity').value=id}
+  if(a==='table'){ const t=data.tables[id];pop(t.label+' · '+t.name,tbl('字段|含义',t.cols.map(([key,l])=>['<code>'+key+'</code>',l]))+btn('showRelation','查看实体关系',t.name))}
+  if(a==='showRelation'){modal.close();$('relation').innerHTML=relationView(id);$('entity').value=id;$('relation').scrollIntoView({block:'center'})}
+  if(a==='demo'){
+   const q='莫高窟藏经洞是哪一年发现的？';
+   const [past,now]=await Promise.all([3,0].map(snapshot=>call('context',{q,snapshot})));
+   const quote=t=>t.context.map(c=>'<p><b>'+esc(c.document)+' · v'+c.version+'</b><br>'+esc(c.text)+'</p>').join('')||empty('当前快照依据不足');
+   pop(q,'<h3>教学快照 v3</h3>'+quote(past)+'<h3>当前资料</h3>'+quote(now)+link('#versions/1','核对历次修改 '+icon('go'),'ink'));
+  }
   if(a==='inspect'){
    const x=await call('chunk?id='+id);
    pop('片段 #'+id+' · v'+x.version_no,'<h3>'+esc(x.title)+'</h3><p>'+esc(x.sources)+' · '+esc(x.locator)+'　'+badge(x.tags)+'</p><blockquote>'+esc(x.content)+'</blockquote><p>全文位置 ['+x.char_start+', '+x.char_end+') · 编码'+esc(x.status)+' · '+x.vec.length+' 维</p><small>输入摘要</small><code>'+esc(x.input_digest)+'</code><details><summary>查看向量值</summary><code>['+x.vec.join(', ')+']</code></details>'+link('#versions/'+x.doc_id+'/'+x.version_no,'查看该版本 '+icon('go'),'ink')+'<h3>索引词</h3>'+tbl('词项|词频|权重',x.words.map(w=>[esc(w.term),w.term_freq,Number(w.weight).toFixed(5)])));

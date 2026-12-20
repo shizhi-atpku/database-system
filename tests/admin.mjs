@@ -4,12 +4,14 @@ import {mysql,read} from '../server/db.mjs';
 import {api} from '../shared/api.mjs';
 import {initAdmin} from '../shared/admin.mjs';
 import app from '../dist/server/index.js';
-import {upgradeEdition,editionRows,editionOps} from '../shared/edition.mjs';
-const meta=JSON.parse(read('data/edition.json'));
+import {upgradeStudies,upgradeEdition,editionRows,editionOps} from '../shared/edition.mjs';
+const meta=JSON.parse(read('data/edition.json')),studies=JSON.parse(read('data/studies.json'));
+for(const d of meta)d.kind=studies[d.id-1].kind;
 const sql=process.env.DB_DRIVER==='mysql',db=sql?mysql():new DatabaseSync(':memory:');
 if(sql){
  db.managed=true;await initAdmin(db);
  await upgradeEdition(db,async include=>editionOps(await editionRows(meta,JSON.parse(read('data/questions.json')),include),db.kind,true));
+ await upgradeStudies(db,async()=>editionOps(await editionRows(meta,[],undefined,studies),db.kind,true));
 }
 else db.exec('pragma foreign_keys=on;'+read('drizzle/0000_initial.sql'));
 const DB={prepare(s){
@@ -31,7 +33,7 @@ async function call(path,data,expected=200,cookies=jar,from=origin){
 const exec=async(s,p=[])=>sql?db.batch([[s,p]]):db.prepare(s).run(...p);
 const catalog=await call('catalog');assert(!catalog.admin&&!catalog.editable);
 assert.equal(catalog.docs.filter(d=>d.id<=50).length,50);assert.equal(catalog.dim,92);
-for(const p of ['versions?id=1','chunk?id=3','evaluate'])await call(p,null,403);
+for(const p of ['versions?id=1','chunk?id=3','impact?id=1','evaluate'])await call(p,null,403);
 for(const p of ['log','rows?table=source','trash'])await call('admin/'+p,null,401);
 assert(!('acq' in await call('stats')));
 await call('context',{q:'敦煌',snapshot:2},403);
@@ -43,6 +45,11 @@ await call('admin/login',{},403,jar,'https://other.invalid');await call('admin/l
 assert((await call('catalog')).editable);
 assert.equal((await call('versions?id=1'))[0].no,4);
 assert.equal((await call('versions?id=50')).length,1);
+assert.equal((await call('versions?id=51'))[0].sections.length,14);
+assert.equal((await call('context',{q:'莫高窟藏经洞是哪一年发现的？',snapshot:3})).context.length,0);
+const active=await call('context',{q:'莫高窟藏经洞是哪一年发现的？'});
+assert.match(active.context[0].text,/1900/);
+assert((await call('impact?id=1')).totals.length>0);
 assert.equal((await call('admin/log?doc=1')).rows[0].actor,'资料编校');
 assert.equal((await call('chunk?id=10001')).vec.length,92);
 assert.equal((await call('trace?id=1')).hits[0].version,3);
@@ -86,6 +93,12 @@ const [v2,v2other]=await Promise.allSettled([docReq('edit',change),docReq('edit'
 assert.equal([v2,v2other].filter(x=>x.status==='fulfilled').length,1);
 assert.match([v2,v2other].find(x=>x.status==='rejected').reason.message,/409/);
 assert.deepEqual((await call('trace?id='+test.id)).hits,past.hits);
+const ownerImpact=await call('impact?id='+doc);
+assert.equal(+ownerImpact.totals[0].queries,1);
+assert.equal(+ownerImpact.totals[0].review,0);
+assert.equal(ownerImpact.items.length,1);
+const anonymousImpact=await call('impact?id='+doc,null,200,{...jar,yj_session:''});
+assert.equal(anonymousImpact.items.length,0);
 await docReq('restore',{doc,base:2,restore:1});
 await docReq('remove',{doc,base:2},409);
 await docReq('remove',{doc,base:3});

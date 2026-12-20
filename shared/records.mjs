@@ -37,7 +37,7 @@ export async function stats(db,user,full=true){
  const acq=await db.all(`select a.acq_id,a.doc_id,a.first_version_no,a.status,a.fail_reason,a.acquired_at,a.locator,s.name,d.title,g.name as author
  from acquisition a join source s on a.source_id=s.source_id left join document d on d.doc_id=a.doc_id
  left join authorship au on au.doc_id=a.doc_id and au.seq_no=1 left join agent g on g.agent_id=au.agent_id
- order by a.acquired_at desc,a.acq_id desc limit 200`);
+ order by a.acquired_at desc,a.acq_id desc limit 500`);
  return {models,acq,tables};
 }
 export async function inspect(db,id){
@@ -49,6 +49,20 @@ export async function inspect(db,id){
  if(!row)return;
  const words=await db.all('select term,term_freq,weight from chunk_keyword where chunk_id=? order by weight desc,term',[id]);
  return {...row,words,vec:JSON.parse(row.vec||'[]')};
+}
+// 对比实际引用与当前正文，仅向本人和教学样例提供可回放的问题。
+export async function impact(db,id,owner){
+ const joins=` from citation x join chunk c on c.chunk_id=x.chunk_id
+ join search_request r on r.request_id=x.request_id join app_user u on u.user_id=r.user_id
+ left join doc_version v on v.doc_id=c.doc_id and v.valid_to is null and v.status='成功'
+ where c.doc_id=? and (v.version_no is null or c.version_no<>v.version_no)`;
+ const changed=`not exists(select 1 from chunk live where live.doc_id=c.doc_id and live.version_no=v.version_no and live.content=c.content)`;
+ const totals=await db.all(`select c.version_no as version,count(distinct x.request_id) as queries,
+ count(distinct case when `+changed+` then x.request_id end) as review`+joins+' group by c.version_no order by c.version_no desc',[id]);
+ const items=await db.all(`select distinct x.request_id as id,x.round_no as round,c.version_no as version,r.query_text as question,
+ case when `+changed+` then 1 else 0 end as review`+joins+` and (r.user_id=1 or (r.user_id=? and u.display_name=?))
+ order by version desc,id desc limit 40`,[id,...owner]);
+ return {totals,items};
 }
 export async function trace(db,id,user,meta=[]){
  const [r]=await db.all(`select s.* from search_request s join app_user u on u.user_id=s.user_id where s.request_id=? and (s.user_id=1 or (s.user_id=? and u.display_name=?))`,[id,...user]);
@@ -62,7 +76,7 @@ export async function trace(db,id,user,meta=[]){
  db.all('select * from citation where request_id=? order by round_no,cite_order',[id])]);
  const policy=JSON.parse(r.filters||'{}');
  return {id,q:r.query_text,mode:r.search_mode,category:policy.category||'',snapshot:policy.snapshot||0,top:+r.top_n,time:r.requested_at,ms:+r.elapsed_ms,example:+r.user_id===1,
- hits:hits.map(h=>({chunkId:+h.chunk_id,docId:+h.doc_id,version:+h.version_no,title:JSON.parse(h.parse_config||'{}').title||meta.find(m=>m.id===+h.doc_id)?.title||h.title,source:h.url,heading:h.section_path,text:h.content,start:+h.char_start,end:+h.char_end,seq:+h.seq_no,digest:h.text_digest,kwRank:+h.kw_rank,vecRank:+h.vec_rank,rank:+h.final_rank,kw:+h.kw_score,sim:h.vec_distance===null?0:1-Number(h.vec_distance),used:!!+h.used})),
+ hits:hits.map(h=>({chunkId:+h.chunk_id,docId:+h.doc_id,version:+h.version_no,title:JSON.parse(h.parse_config||'{}').title||meta.find(m=>m.id===+h.doc_id)?.title||h.title,source:h.url,peer:JSON.parse(h.parse_config||'{}').peer,ref:JSON.parse(h.parse_config||'{}').refs?.[+h.seq_no-1],extra:JSON.parse(h.parse_config||'{}').extra,heading:h.section_path,text:h.content,start:+h.char_start,end:+h.char_end,seq:+h.seq_no,digest:h.text_digest,kwRank:+h.kw_rank,vecRank:+h.vec_rank,rank:+h.final_rank,kw:+h.kw_score,sim:h.vec_distance===null?0:1-Number(h.vec_distance),used:!!+h.used})),
  rounds:answers.map(a=>({round:+a.round_no,answer:a.answer_text,prompt:a.prompt_version,config:+a.gen_config_id,status:a.status,time:a.generated_at,...JSON.parse(a.gen_params||'{}'),
  cites:links.filter(l=>+l.round_no===+a.round_no).map(x=>({id:+x.chunk_id,from:+x.ev_start,to:+x.ev_end}))}))};
 }
@@ -77,7 +91,7 @@ export async function publish(db,input,meta,at,audit){
  const name=String(old?.title??input.name??base?.title??'').trim(),category=old?.category??input.category??base?.category;
  if(!name||name.length>120||name.includes('\0')||typeof category!=='string'||!(await db.all('select topic_name from topic where topic_name=?',[category])).length)return {error:'请填写标题和有效专题'};
  const sections=(old?.sections||input.sections);
- if(!Array.isArray(sections)||!sections.length||sections.length>12||sections.some(s=>typeof s?.heading!=='string'||!s.heading.trim()||s.heading.length>60||typeof s.text!=='string'||!s.text.trim()||s.text.includes('\0')))return {error:'请填写 1 至 12 段正文和小标题'};
+ if(!Array.isArray(sections)||!sections.length||sections.length>20||sections.some(s=>typeof s?.heading!=='string'||!s.heading.trim()||s.heading.length>60||typeof s.text!=='string'||!s.text.trim()||s.text.includes('\0')))return {error:'请填写 1 至 20 段正文和小标题'};
  const body=sections.map(s=>s.text).join('\n');
  if([...body].length>4000)return {error:'演示库单篇最多接收 4000 字'};
  if(!create&&!input.recover&&base.title===name&&base.category===category&&JSON.stringify(base.sections.map(s=>[s.heading,s.text]))===JSON.stringify(sections.map(s=>[s.heading,s.text])))return {error:'与当前版本完全相同，未重复发布'};
@@ -100,7 +114,7 @@ export async function publish(db,input,meta,at,audit){
   }
  }
  if(!same)put('insert into source_file(file_uri,file_digest) values(?,?)',file,hash);
- put("insert into doc_version(doc_id,version_no,file_uri,text_uri,text_digest,parse_config,change_reason,status,valid_from) values(?,?,?,?,?,?,?,'成功',?)",id,no,file,file,hash,JSON.stringify({title:name,category,note,split:'section',offset:'codepoint',restoredFrom:old?.no}),reason,at);
+ put("insert into doc_version(doc_id,version_no,file_uri,text_uri,text_digest,parse_config,change_reason,status,valid_from) values(?,?,?,?,?,?,?,'成功',?)",id,no,file,file,hash,JSON.stringify({...(same?.config||{project:base?.config.project,kind:base?.config.kind,year:base?.config.year}),title:name,category,note,split:'section',offset:'codepoint',restoredFrom:old?.no}),reason,at);
  if(!same){
   put(ignore+"source(source_id,name,source_type) values(3,'编辑录入','用户录入')");
   put("insert into acquisition(acq_id,source_id,doc_id,first_version_no,locator,acquired_at,status) values(?,3,?,?,?,?,'成功')",makeId(),id,no,file,at);

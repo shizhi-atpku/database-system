@@ -9,7 +9,7 @@ s=s.replace("if(!path.startsWith('/api/'))return new Response('Not found',{statu
 with zipfile.ZipFile(r/'portable/cloudflare-pages.zip','w',zipfile.ZIP_DEFLATED) as pack:
     pack.writestr('_worker.js',s)
     for p in (r/'public').iterdir():
-        if p.is_file():pack.write(p,p.name)
+        if p.is_file():pack.write(r/'dist/server/admin.js' if p.name=='admin.js' else p,p.name)
     pack.writestr('_headers',"""/*
   Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'
   X-Content-Type-Options: nosniff

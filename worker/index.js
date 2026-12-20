@@ -1,14 +1,15 @@
 // 编译时嵌入页面资源、共用检索逻辑和可重复的种子数据，数据库结构由迁移管理。
 import {initAdmin} from '../shared/admin.mjs';
 import {api} from '../shared/api.mjs';
-import {editionRows,editionOps,upgradeEdition} from '../shared/edition.mjs';
-import {assets,metadata,seed,changes,edition,questions} from './bundle.js';
+import {editionRows,editionOps,upgradeEdition,upgradeStudies} from '../shared/edition.mjs';
+import {assets,metadata,seed,changes,studyChanges,edition,questions} from './bundle.js';
 let ready;
 async function ensureData(DB,hasDeepSeek,db){
  const {n}=await DB.prepare('select count(*) as n from knowledge_base where kb_id=1').first();
  if(!n)await DB.batch(seed.map(statement=>DB.prepare(statement)));
  await initAdmin({kind:'Cloudflare D1',all:s=>DB.prepare(s).run()});
  await upgradeEdition(db,async (include,all)=>all?changes:editionOps(await editionRows(edition,questions,include),db.kind,true));
+ await upgradeStudies(db,()=>studyChanges);
  if(hasDeepSeek)await DB.prepare('create table if not exists llm_daily_usage(day text primary key, requests integer not null)').run();
 }
 export default {

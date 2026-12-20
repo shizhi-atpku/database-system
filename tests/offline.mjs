@@ -14,7 +14,7 @@ const ask=async(path,body)=>{
  assert.equal(r.status,200);return r.json();
 };
 const cat=await ask('catalog');
-assert.deepEqual([cat.docs.length,cat.versions,cat.chunks,cat.total,cat.tests,cat.dim],[50,158,300,552,56,92]);
+assert.deepEqual([cat.docs.length,cat.versions,cat.chunks,cat.total,cat.tests,cat.dim],[100,208,1000,1252,156,92]);
 assert.equal((await ask('versions?id=1')).length,4);
 assert.equal((await ask('context',{q:'昆曲发源于哪里？'})).context[0].docId,48);
 assert.equal((await ask('trace?id=1')).hits[0].version,3);
