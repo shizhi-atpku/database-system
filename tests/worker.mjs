@@ -25,7 +25,8 @@ assert.equal((await(await req('api/history')).json()).length,0);
 assert.equal((await req('api/search',{...post,headers:{...post.headers,origin:'https://other.invalid'}})).status,403);
 assert.equal((await req('api/evaluate')).status,403);
 assert.equal((await req('api/evaluate?review=1&client=1')).status,403);
-const multi=await (await req('api/search',{...post,body:JSON.stringify({q:'宣纸用什么原料制作，为什么适合书画？'})})).json();
+const paper='宣纸用什么原料制作，为什么适合书画？';
+const multi=await (await req('api/search',{...post,body:JSON.stringify({q:paper})})).json();
 assert.deepEqual(multi.cites,[10067,10069]);
 const past=await (await req('api/trace?id='+multi.id,{headers:{cookie}})).json();
 assert.deepEqual(past.rounds[0].cites.map(s=>s.id),multi.cites);
@@ -47,6 +48,26 @@ for(const mode of ['关键词','语义','混合']){
  assert.ok(answer.cites.length&&answer.cites.every(id=>trace.hits.some(h=>h.chunkId===id&&h.used)));
 }
 console.log('PASS 三种检索方式、单路排名、引用、回放和历史记录');
+// 同一篇文献的不同段落可以分别回答两问。每个引文必须出现在本次检索结果中。
+for(const mode of ['关键词','语义','混合']){
+ for(const top of [3,6,10]){
+  const body=JSON.stringify({q:paper,mode,top,style:'摘编'});
+  const answer=await(await req('api/search',{...post,body})).json();
+  assert.deepEqual(answer.cites,[10067,10069]);
+  assert.equal(new Set(answer.hits.map(h=>h.chunkId)).size,top);
+  const trace=await(await req('api/trace?id='+answer.id,{headers:{cookie}})).json();
+  assert.deepEqual(trace.rounds[0].cites.map(s=>s.id),answer.cites);
+  assert.ok(answer.cites.every(id=>trace.hits.some(h=>h.chunkId===id&&h.used)));
+  if(mode!=='混合')assert.ok(trace.hits.every((h,i)=>mode==='关键词'?h.kwRank===i+1&&!h.vecRank:h.vecRank===i+1&&!h.kwRank));
+ }
+ const ask=async(q,category='')=>(await(await req('api/search',{...post,body:JSON.stringify({q,mode,category,top:3,style:'摘编'})})).json()).cites;
+ assert.deepEqual(await ask('宣纸的原料是什么？为什么适合书法和绘画？','传统技艺'),[10067,10069]);
+ assert.deepEqual(await ask('宣纸用什么原料制作？'),[10067]);
+ assert.deepEqual(await ask('宣纸为什么适合书画？'),[10069]);
+ assert.deepEqual(await ask(paper,'石窟造像'),[]);
+ assert.deepEqual(await ask('莫高窟门票多少钱？'),[]);
+}
+console.log('PASS 复合问题、单问、专题限制与无依据问题');
 assert.equal((await req('api/history',{method:'DELETE',headers:{cookie}})).status,200);
 assert.equal(d.prepare('select count(*) as n from citation').get().n,oldCount);
 assert.deepEqual(d.prepare('pragma foreign_key_check').all(),[]);
@@ -61,6 +82,13 @@ globalThis.fetch=async(target,init)=>{
  const data=JSON.parse(init.body);
  assert.equal(data.model,'deepseek-flash');
  assert.deepEqual(data.thinking,{type:'disabled'});
+ const input=JSON.parse(data.messages[1].content);
+ if(input.question===paper){
+  assert.deepEqual(input.evidence.map(e=>e.number),[1,2]);
+  assert.match(input.evidence[0].text,/青檀树皮.*稻草/);
+  assert.match(input.evidence[1].text,/吸水润墨.*书法.*绘画/);
+  return Response.json({choices:[{message:{content:'以青檀树皮和稻草为原料 [1]。纸张吸水润墨，适合书画 [2]。'}}]});
+ }
  return Response.json({choices:[{message:{content:'安徽泾县采用青檀树皮与稻草 [1]。'}}]});
 };
 try{
@@ -68,10 +96,17 @@ try{
  const generated=await search();
  assert.equal(generated.type,'模型生成');
  assert.deepEqual(generated.cites,[10067]);
+ for(const mode of ['关键词','语义','混合']){
+  const body=JSON.stringify({q:paper,mode,style:'简答',top:6});
+  const answer=await(await deepSeekApp.fetch(new Request(url+'api/search',{...post,body}),providerEnv)).json();
+  assert.equal(answer.type,'模型生成');
+  assert.deepEqual(answer.cites,[10067,10069]);
+ }
+ assert.equal(calls,4);
  d.prepare('update llm_daily_usage set requests=49').run();
  const reports=await Promise.all([search(),search()]);
  assert.deepEqual(reports.map(r=>r.type).sort(),['原文摘编（今日生成次数已用完）','模型生成'].sort());
- assert.equal(calls,2);
+ assert.equal(calls,5);
  console.log('PASS DeepSeek 模型选择、引文记录与并发额度上限');
 }finally{globalThis.fetch=realFetch}
 console.log('PASS 已构建 Worker 的页面、资源、数据库初始化、检索、会话、评测和外键检查（本地 SQLite 模拟 D1 接口）');

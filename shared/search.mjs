@@ -69,7 +69,7 @@ export function subjects(q,docs){
 export function search(q,rows,docs,mode='混合',category='',top=6){
   const expanded=docs.length>=50,hybrid=expanded&&mode==='混合',named=hybrid?subjects(q,docs):[];
   const registry=/名录|列入|列为|入选|申遗|编号|档案号|收录|入遗|成为.{0,4}遗产|哪.{0,3}年.*非遗/.test(q);
-  const query=[...new Set(terms(q))],v=vector(q,docs);
+  const query=[...new Set(terms(q))],v=vector(mode==='语义'?q.replace(/书画/g,'书法绘画'):q,docs);
   const compare=named.length>1||/对比|比较|对读|异同|区别/.test(q);
   const cand=rows.filter(x=>(!category||x.category===category)&&(!hybrid||(
     (!named.length||named.includes(x.project||x.docId))&&
@@ -172,20 +172,47 @@ export function chooseEvidence(q,hits,corpus,metadata){
  }
  return selected;
 }
-// 多问句共用一次整题候选集，保留原始通道排名；子问题只调整最终顺序。
+// 分问沿用上文的项目。单路检索只合并本通道的得分，同一片段取最高分。
+function mergeParts(lists,mode,top){
+ const best=new Map(),field=mode==='关键词'?'kwRank':'vecRank';
+ for(const h of lists.flat()){
+  const prev=best.get(h.chunkId);
+  if(!prev||prev.score<h.score)best.set(h.chunkId,h);
+ }
+ return [...best.values()].sort((a,b)=>b.score-a.score||a.chunkId-b.chunkId).slice(0,top)
+  .map((h,i)=>({...h,[field]:i+1,rank:i+1}));
+}
 export function retrieve(q,c,metadata,mode='混合',category='',top=6){
- // 单路检索严格保留该通道的前 top 项及原始顺序，证据只能从已返回的片段中选取。
- const pool=search(q,c.rows,metadata,mode,category,mode==='混合'?40:top);
- const parts=q.split(/[？?，,；;！!。]|以及|并且|另外|同时|还想知道|和(?=何时|何地|位于|始建|如何|为什么|原料|用途|缓冲区|遗产区)/u).map(x=>x.trim()).filter(x=>x.length>1);
+ const parts=q.split(/[？?，,；;！!。]|以及|并且|另外|同时|还想知道|和(?=何时|何地|位于|始建|如何|为什么|原料|用途|缓冲区|遗产区)/u).map(x=>x.trim()).filter(x=>x.length>1&&!/^(请问|你好|您好)$/.test(x));
+ let names=[];
+ const queries=parts.length>1?parts.slice(0,4).map(part=>{
+  const ids=subjects(part,metadata);
+  if(ids.length)names=metadata.filter(d=>ids.includes(d.id)).map(d=>{
+   if(mode!=='关键词')return d.name;
+   return [d.name,...d.aliases.split(' ')].filter(w=>w&&part.includes(w)).sort((a,b)=>b.length-a.length)[0]||d.name;
+  });
+  return ids.length&&mode!=='语义'?part:(names.join('和')+' '+part).trim();
+ }):[];
+ const lists=queries.map(query=>search(query,c.rows,metadata,mode,category,20));
+ const pool=lists.length&&mode!=='混合'?mergeParts(lists,mode,top):search(q,c.rows,metadata,mode,category,mode==='混合'?40:top);
  const chosen=[],add=row=>{if(row&&!chosen.includes(row)&&chosen.length<Math.min(4,top))chosen.push(row)};
- if(parts.length>1&&mode==='混合'){
-  let names=[];
-  for(const part of parts.slice(0,4)){
-   const ids=subjects(part,metadata);
-   if(ids.length)names=metadata.filter(d=>ids.includes(d.id)).map(d=>d.name);
-   const query=ids.length?part:names.join('和')+' '+part;
-   const ranked=search(query,c.rows,metadata,mode,category,20).filter(h=>pool.some(p=>p.chunkId===h.chunkId));
-   chooseEvidence(query,ranked,c,metadata).forEach(add);
+ const select=(query,ranked,part)=>{
+  // 相似度接近时，优先引用标题点明提问主题的段落，不改动检索排名。
+  if(mode==='语义'&&ranked.length){
+   const words=terms(part),min=ranked[0].sim-0.08;
+   const match=ranked.find(h=>{
+    if(h.sim<min)return false;
+    const row=c.rows.find(r=>r.id===h.chunkId);
+    return words.some(w=>row.heading.includes(w));
+   });
+   if(match)ranked=[match,...ranked.filter(h=>h!==match)];
+  }
+  chooseEvidence(query,ranked,c,metadata).forEach(add);
+ };
+ if(queries.length){
+  for(const [i,query] of queries.entries()){
+   const ranked=lists[i].filter(h=>pool.some(p=>p.chunkId===h.chunkId));
+   select(query,ranked,parts[i]);
   }
  }else if(mode==='混合'&&/面积|占地|多大/.test(q)&&!/遗产区|缓冲区|世界遗产|壁画|水面/.test(q)&&subjects(q,metadata).length===1){
   const matches=pool.map(h=>c.rows.find(r=>r.id===h.chunkId));
@@ -194,7 +221,7 @@ export function retrieve(q,c,metadata,mode='混合',category='',top=6){
    add(local);
    add(matches.find(r=>r.heading==='遗产区的范围'&&r.text.includes('公顷')));
   }else chooseEvidence(q,pool,c,metadata).forEach(add);
- }else chooseEvidence(q,pool,c,metadata).forEach(add);
+ }else select(q,pool,q);
  // 连续两段在摘编时保留指代对象，避免孤立出现“这一年”等句子。
  for(const row of [...chosen]){
   if(row.heading.endsWith('（续）')){
