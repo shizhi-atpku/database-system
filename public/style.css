@@ -45,6 +45,11 @@ small,.hint{display:block;font-size:12px;color:var(--muted);font-weight:400}
 .hero:before{content:"";position:absolute;inset:0 calc((100% - 100vw)/2);z-index:-1;background:linear-gradient(94deg,#f6f2e7e0 4%,#f6f1e5a6 36%,#f9f6ef00 72%),url(./mountain.jpg) right 48%/cover;border-bottom:1px solid #ece7db}
 .heroInner{width:min(66%,730px)}
 .hero h1{font:700 clamp(32px,3.3vw,46px)/1.4 "STSong","Songti SC","SimSun",serif;letter-spacing:2px;margin-bottom:19px;color:#1d261f}
+.searchModes{display:flex;flex-wrap:wrap;gap:4px clamp(12px,2vw,26px);margin:0 0 12px}
+.searchModes label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;padding:5px 0;font-size:14px;color:#393732}
+.searchModes input{margin:0;width:15px;height:15px;accent-color:var(--teal);cursor:pointer}
+.searchModes input:checked+span{color:var(--teal);font-weight:700}
+@media(max-width:400px){.searchModes{justify-content:space-between;gap:4px}.searchModes label{font-size:13px;gap:4px}}
 .query,.under,.quick{display:flex;align-items:center}
 .query{background:white;border:1px solid #65645d;padding:4px 4px 4px 17px;gap:13px}
 .query:focus-within{outline:2px solid var(--teal);outline-offset:1px}

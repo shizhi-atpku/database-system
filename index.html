@@ -188,7 +188,8 @@ function chooseEvidence(q,hits,corpus,metadata){
 }
 // 多问句共用一次整题候选集，保留原始通道排名；子问题只调整最终顺序。
 function retrieve(q,c,metadata,mode='混合',category='',top=6){
- const pool=search(q,c.rows,metadata,mode,category,40);
+ // 单路检索严格保留该通道的前 top 项及原始顺序，证据只能从已返回的片段中选取。
+ const pool=search(q,c.rows,metadata,mode,category,mode==='混合'?40:top);
  const parts=q.split(/[？?，,；;！!。]|以及|并且|另外|同时|还想知道|和(?=何时|何地|位于|始建|如何|为什么|原料|用途|缓冲区|遗产区)/u).map(x=>x.trim()).filter(x=>x.length>1);
  const chosen=[],add=row=>{if(row&&!chosen.includes(row)&&chosen.length<Math.min(4,top))chosen.push(row)};
  if(parts.length>1&&mode==='混合'){
@@ -215,6 +216,7 @@ function retrieve(q,c,metadata,mode='混合',category='',top=6){
    if(prev&&pool.some(h=>h.chunkId===prev.id))add(prev);
   }
  }
+ if(mode!=='混合')return {hits:pool,ev:chosen};
  const order=h=>chosen.findIndex(x=>x.id===h.chunkId);
  const hits=pool.sort((a,b)=>(order(a)<0?99:order(a))-(order(b)<0?99:order(b))).slice(0,top).map((h,i)=>({...h,rank:i+1}));
  return {hits,ev:chosen};

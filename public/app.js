@@ -41,6 +41,13 @@ const names=()=>cat.docs.map(d=>[d.id,d.title]);
 const hash=()=>location.hash.slice(1).split('/');
 const main=$('main'),modal=$('modal');
 let cat,active,ver=[],current,traceData,set='',routeID=0,group='',filter='',mode='混合',topN=6,snapshot=0,style='简答',question='',busy=false;
+const searchModes=['混合','关键词','语义'];
+try{const last=sessionStorage.getItem('yiji.searchMode');if(searchModes.includes(last))mode=last}catch{}
+function selectMode(value){
+ if(!searchModes.includes(value))throw Error('请选择检索方式');
+ mode=value;
+ try{sessionStorage.setItem('yiji.searchMode',mode)}catch{}
+}
 const prompts=['莫高窟藏经洞是哪一年发现的？','宣纸用什么原料制作，为什么适合书画？','福建土楼与开平碉楼怎样发挥防御功能？'];
 async function call(path,data,method){
  const opt={method:method||(data?'POST':'GET'),headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined};
@@ -59,13 +66,14 @@ function example(){
  return '<div class="example"><div><small>版本追溯示例</small><h2>一条回答，三个版本</h2><p>同样的问题，换一版资料会怎样？</p></div>'+['最初的导读缺少依据','新资料补入丝路交流','重分段后精确引用'].map((x,i)=>link('#trace/'+[43,44,1][i],'<b>v'+(i+1)+'</b> '+x+icon('go'),'line')).join('')+link('#versions/1','对照各版原文 '+icon('go'),'ink more')+'</div>';
 }
 function askForm(){
- const custom=mode!=='混合'||topN!==6||group||snapshot||style!=='简答'&&cat.llm;
- return '<form id="ask"><div class="query">'+icon('search')+'<input type="text" required maxlength="160" aria-label="输入问题" id="q" placeholder="输入关于文化遗产的问题" value="'+esc(question)+'">'+
+ const custom=topN!==6||group||snapshot||style!=='简答'&&cat.llm;
+ const choices=searchModes.map(m=>'<label><input type="radio" name="how" value="'+m+'" '+(mode===m?'checked':'')+' required><span>'+m+'检索</span></label>').join('');
+ return '<form id="ask"><div class="searchModes" role="radiogroup" aria-label="检索方式">'+choices+'</div><div class="query">'+icon('search')+'<input type="text" required maxlength="160" aria-label="输入问题" id="q" placeholder="输入关于文化遗产的问题" value="'+esc(question)+'">'+
  '<button class="primary send" type="submit">'+(cat.llm?'提问':'检索')+icon('go')+'</button></div>'+
  '<div class="under"><div class="quick">'+prompts.slice(0,2).map(q=>btn('prompt',esc(q),q,'plain')).join('')+'</div>'+
  btn('prefs',icon('prefs')+'检索设置'+(custom?' · 已调整':''),'','plain')+'</div>'+
  '<div id="options" '+(custom?'':'hidden')+'><div class="row">'+
- sel('how',['混合','关键词','语义'].map(m=>[m,m+'检索']),mode,'检索方式')+sel('group',[['','全部专题'],...cat.groups],group,'专题')+sel('top',[3,6,10].map(v=>[v,'前 '+v+' 条']),topN,'条数')+
+ sel('group',[['','全部专题'],...cat.groups],group,'专题')+sel('top',[3,6,10].map(v=>[v,'前 '+v+' 条']),topN,'条数')+
  (guest()?'':sel('snap',[[0,'当前版本'],[1,'初稿 v1'],[2,'更新 v2'],[3,'分段 v3']],snapshot,'语料快照'))+(cat.llm?sel('style',['简答','要点','摘编'],style,'回答方式'):'')+'</div></div></form>';
 }
 const themes=['石窟造像','宫殿古建','园林山水','传统技艺'];
@@ -173,21 +181,36 @@ function result(t,num){
  }).join('');
  const answer=esc(a.answer).replace(/\[(\d+)\]/g,(tag,n)=>sources[n-1]?btn('cite',tag,n,'inlineRef'):tag);
  const params=[t.mode+'检索','Top '+t.top,t.snapshot?'快照 v'+t.snapshot:'当时生效的版本',t.category,t.time+' UTC'].filter(Boolean).join('　·　');
- return title(t.q,guest()?(t.example?'归档示例':t.time+' UTC'):params,link('#home','新提问 '+icon('plus'),'button'))+
+ const retry=sel('retryMode',searchModes.map(m=>[m,m+'检索']),t.mode,'重新检索方式');
+ return title(t.q,(t.example?'归档示例　·　':'')+params,link('#home','新提问 '+icon('plus'),'button'))+
  '<div class="grid result"><div>'+box('回答',
  '<div class="row">'+t.rounds.map(x=>link('#trace/'+t.id+'/'+x.round,'第 '+x.round+' 轮',x===a?'badge':'ink')).join('')+badge(a.type||a.status)+'</div><div class="answer">'+answer+'</div>'+
  (guest()?'':'<small>'+esc([a.prompt,a.model||'无外部模型',a.time+' UTC'].join('　·　'))+'</small>')+
- '<div class="row actions">'+(t.example&&!guest()?btn('demo','藏经洞 · 更新前后'):'')+btn('repeat','用当前资料再查')+(!t.example&&sources.length?btn('again',cat.llm?'再生成一轮':'追加摘编轮次'):'')+'</div>'+
+ '<div class="row actions">'+(t.example&&!guest()?btn('demo','藏经洞 · 更新前后'):'')+retry+btn('repeat','用当前资料再查')+(!t.example&&sources.length?btn('again',cat.llm?'再生成一轮':'追加摘编轮次'):'')+'</div>'+
  '<details><summary>模型输入与证据编号</summary>'+btn('copy',icon('copy')+'复制上下文 JSON')+'<pre>'+esc(contextJSON(t))+'</pre></details>')+
- (!guest()&&t.example&&[43,44,1].includes(t.id)?example():'')+'</div><div>'+box('引用证据　'+sources.length,refs||empty('该轮没有可引用的材料。'))+'</div></div>'+(guest()?'':
- box('检索结果 · '+t.hits.length+' 条',t.hits.length?tbl('名次|片段与版本|关键词排名 / 分数|向量排名 / 相似度|进入上下文',t.hits.map(h=>[h.rank,btn('inspect',esc(h.title.split(' · ')[0])+' · '+esc(h.heading)+' / v'+h.version,h.chunkId,'plain'),h.kwRank?h.kwRank+' / '+h.kw.toFixed(3):'—',h.vecRank?h.vecRank+' / '+h.sim.toFixed(3):'—',h.used?badge('已选'):'—'])):empty('没有命中的候选')));
+ (!guest()&&t.example&&[43,44,1].includes(t.id)?example():'')+'</div><div>'+box('引用证据　'+sources.length,refs||empty('该轮没有可引用的材料。'))+'</div></div>'+searchResults(t);
+}
+function searchResults(t){
+ const kw=t.mode!=='语义',vec=t.mode!=='关键词',heads=['名次','片段与版本'];
+ if(kw)heads.push('关键词排名 / 分数');
+ if(vec)heads.push('语义排名 / 相似度');
+ heads.push('进入上下文');
+ const rows=t.hits.map(h=>{
+  const label=esc(h.title.split(' · ')[0])+' · '+esc(h.heading)+' / v'+h.version;
+  const target=doc(h.docId)?.version===h.version?link('#read/'+h.docId+'/'+h.chunkId,label,'ink'):label;
+  const row=[h.rank,guest()?target:btn('inspect',label,h.chunkId,'plain')];
+  if(kw)row.push(h.kwRank?h.kwRank+' / '+h.kw.toFixed(3):'—');
+  if(vec)row.push(h.vecRank?h.vecRank+' / '+h.sim.toFixed(3):'—');
+  row.push(h.used?badge('已选'):'—');return row;
+ });
+ return box(t.mode+'检索结果 · '+rows.length+' 条',rows.length?tbl(heads.join('|'),rows):empty('没有命中的候选，可换一种检索方式或调整专题。'));
 }
 function contextJSON(t){
- return JSON.stringify({question:t.q,requestId:t.id,context:t.hits.filter(s=>s.used).map((s,i)=>({number:i+1,document:s.title,docId:s.docId,version:s.version,chunkId:s.chunkId,source:s.ref?s.extra[1]:s.source,peer:s.ref===2?s.peer[1]:undefined,sha256:s.digest,heading:s.heading,text:s.text,start:s.start,end:s.end}))},null,2);
+ return JSON.stringify({question:t.q,requestId:t.id,mode:t.mode,context:t.hits.filter(s=>s.used).map((s,i)=>({number:i+1,document:s.title,docId:s.docId,version:s.version,chunkId:s.chunkId,source:s.ref?s.extra[1]:s.source,peer:s.ref===2?s.peer[1]:undefined,sha256:s.digest,heading:s.heading,text:s.text,start:s.start,end:s.end}))},null,2);
 }
 function historyPage(items){
  return title('回答与引用','本浏览器最近 30 条提问',items.length?btn('clear','清除我的记录'):'')+
- '<div class="grid"><div>'+box('我的提问',items.map(x=>link('#trace/'+x.id,'<span><small>'+esc(x.time)+' UTC · '+x.mode+' · '+x.round+' 轮</small>'+esc(x.q)+'</span>'+icon('go'),'line')).join('')||empty('提问后可在这里逐轮回看。'))+'</div>'+example()+'</div>';
+ '<div class="grid"><div>'+box('我的提问',items.map(x=>link('#trace/'+x.id,'<span><small>'+esc(x.time)+' UTC · '+x.mode+'检索 · '+x.round+' 轮</small>'+esc(x.q)+'</span>'+icon('go'),'line')).join('')||empty('提问后可在这里逐轮回看。'))+'</div>'+example()+'</div>';
 }
 const relations=[["document","knowledge_base","kb_id","kb_id"],["authorship","document","doc_id","doc_id"],["authorship","agent","agent_id","agent_id"],["doc_version","document","doc_id","doc_id"],["doc_version","source_file","file_uri","file_uri"],["acquisition","source","source_id","source_id"],["acquisition","document","doc_id","doc_id"],["acquisition","doc_version","doc_id, first_version_no","doc_id, version_no"],["chunk","doc_version","doc_id, version_no","doc_id, version_no"],["doc_topic","document","doc_id","doc_id"],["doc_topic","topic","topic_name","topic_name"],["chunk_topic","chunk","chunk_id","chunk_id"],["chunk_topic","topic","topic_name","topic_name"],["chunk_keyword","chunk","chunk_id","chunk_id"],["chunk_keyword","keyword","lang, term","lang, term"],["embedding_config","model_config","config_id","config_id"],["embedding_vector","embedding_config","config_id","config_id"],["chunk_embedding","chunk","chunk_id","chunk_id"],["chunk_embedding","embedding_config","config_id","config_id"],["chunk_embedding","embedding_vector","config_id, input_digest","config_id, input_digest"],["search_request","app_user","user_id","user_id"],["search_request","knowledge_base","kb_id","kb_id"],["search_request","embedding_config","embed_config_id","config_id"],["search_request","test_question","question_id","question_id"],["search_result","search_request","request_id","request_id"],["search_result","chunk","chunk_id","chunk_id"],["answer","search_request","request_id","request_id"],["answer","model_config","gen_config_id","config_id"],["citation","answer","request_id, round_no","request_id, round_no"],["citation","search_result","request_id, chunk_id","request_id, chunk_id"],["relevance_label","test_question","question_id","question_id"],["relevance_label","chunk","chunk_id","chunk_id"]];
 function relationView(name){
@@ -307,7 +330,7 @@ document.addEventListener('submit',async e=>{
  try{
   if(cat.managed)await manageSubmit(f);
   if(f.id==='ask'){
-   mode=$('how').value;topN=+$('top').value;group=$('group').value;snapshot=+($('snap')?.value||0);style=$('style')?.value||'摘编';
+   selectMode(f.elements.namedItem('how').value);topN=+$('top').value;group=$('group').value;snapshot=+($('snap')?.value||0);style=$('style')?.value||'摘编';
    await submit($('q').value.trim());
   }
   if(f.id==='editor'){
@@ -321,6 +344,7 @@ document.addEventListener('submit',async e=>{
 document.addEventListener('input',e=>{if(e.target.id==='filter'){set=e.target.value.trim();limit=12;$('cards').innerHTML=cards()}});
 document.addEventListener('change',e=>{
  const {id,value}=e.target;
+ if(e.target.name==='how'&&e.target.checked)selectMode(value);
  if(active==='library'&&id.startsWith('by')){facets[id.slice(2)]=value;limit=12;$('cards').innerHTML=cards()}
  if(id==='entity')$('relation').innerHTML=relationView(value);
  if(id==='doc')goto(active+'/'+value);
@@ -343,12 +367,16 @@ document.addEventListener('click',async e=>{
   if(a==='subject'){filter=id;limit=12;document.querySelectorAll('.subjects button').forEach(x=>x.classList.toggle('sel',x===b));$('cards').innerHTML=cards()}
   if(a==='prefs'){$('options').hidden=!$('options').hidden;b.setAttribute('aria-expanded',String(!$('options').hidden))}
   if(a==='cite'){$('ref'+id)?.focus();$('ref'+id)?.scrollIntoView({block:'center'})}
-  if(a==='help'&&guest())pop('如何核对回答','<ol><li>在工作台输入问题，可按专题筛选。选择“摘编”直接查阅原文。</li><li>在回答中查看引用编号、片段原文和版本号。文献库显示当前版本。</li><li>在“回答与引用”回看本浏览器的记录。请勿输入个人隐私。</li></ol><p>导读据联合国教科文组织名录等资料编写，专题配图为示意图。可在文末查看来源。</p>');
+  if(a==='help'&&guest())pop('如何核对回答','<ol><li>选择关键词、语义或混合检索后输入问题。选择“摘编”直接查阅原文。</li><li>在回答页查看检索排名和引用。切换检索方式后点“用当前资料再查”即可比较同一问题。</li><li>在“回答与引用”回看本浏览器的记录。请勿输入个人隐私。</li></ol><p>导读据联合国教科文组织名录等资料编写，专题配图为示意图。可在文末查看来源。</p>');
   if(a==='help'&&!guest())pop('如何演示这套知识库','<ol><li>从问答工作台选择敦煌示例，查看不同时间保存的三次请求。</li><li>点开版本记录，对照正文和分段。点击片段号核对来源、词项和向量。</li><li>换用不同快照检索同一个问题，比较名次。点击复制上下文，可把证据交给生成模型。</li><li>在个人库尝试追加一个版本，再回看旧回答，引用仍指向原片段。</li></ol><p>最初 36 篇的前三版为教学样例，第 4 版增补地理与名录信息。新增文献从第 1 版开始。配图为示意图，时间使用 UTC。请勿录入隐私信息。</p><p>'+esc(cat.db)+' · '+(cat.admin?'管理端操作会修改共享库并记录到操作日志。':cat.editable?'个人副本，修改只保存在此环境。浏览器清理站点数据后会重置。':'共享资料只读，匿名历史以当前浏览器的会话标识隔离。')+'</p>'+ext('https://github.com/shizhi-atpku/database-system','项目源码'));
   if(a==='version')goto('versions/'+current.id+'/'+id);
   if(a==='reload')route();
-  if(a==='prompt'){question=id.slice(0,160);group='';mode='混合';snapshot=0;topN=6;if(active==='home'){$('q').value=question;$('q').focus()}else goto('home')}
-  if(a==='repeat'){snapshot=0;group=traceData.category;mode=traceData.mode;topN=traceData.top;await submit(traceData.q)}
+  if(a==='prompt'){question=id.slice(0,160);if(active==='home'){$('q').value=question;$('q').focus()}else{group='';snapshot=0;topN=6;goto('home')}}
+  if(a==='repeat'&&!busy){
+   selectMode($('retryMode').value);snapshot=0;group=traceData.category;topN=traceData.top;
+   b.disabled=true;b.textContent='正在检索…';
+   try{await submit(traceData.q)}finally{b.disabled=false;b.textContent='用当前资料再查'}
+  }
   if(a==='sample')pop('检索接口返回值','<pre>'+esc(JSON.stringify(await call('context',{q:'宣纸的原料有哪些？',mode:'混合',top:6}),null,2))+'</pre>');
   if(a==='clear')pop('清除本会话的所有提问？','<p>将同时删除本会话的候选结果、回答及引用。此操作无法撤销。</p>'+btn('confirm','清除记录','','primary')+' '+btn('close','取消'));
   if(a==='confirm'){await call('history',null,'DELETE');route()}

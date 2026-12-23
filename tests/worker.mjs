@@ -29,6 +29,24 @@ const multi=await (await req('api/search',{...post,body:JSON.stringify({q:'宣�
 assert.deepEqual(multi.cites,[10067,10069]);
 const past=await (await req('api/trace?id='+multi.id,{headers:{cookie}})).json();
 assert.deepEqual(past.rounds[0].cites.map(s=>s.id),multi.cites);
+// 同一问题换检索方式后，返回结果、历史记录和回放应一致。
+for(const mode of ['关键词','语义','混合']){
+ const body=JSON.stringify({q:'莫高窟藏经洞是哪一年发现的？',mode,top:6,style:'摘编'});
+ const response=await req('api/search',{...post,body});
+ assert.equal(response.status,200);
+ const answer=await response.json();
+ const trace=await(await req('api/trace?id='+answer.id,{headers:{cookie}})).json();
+ const history=await(await req('api/history',{headers:{cookie}})).json();
+ assert.equal(answer.mode,mode);assert.equal(trace.mode,mode);
+ assert.equal(history.find(x=>x.id===answer.id).mode,mode);
+ assert.equal(trace.hits.length,6);
+ assert.deepEqual(trace.hits.map(h=>h.chunkId),answer.hits.map(h=>h.chunkId));
+ assert.ok(trace.hits.some(h=>h.kwRank)===(mode!=='语义'));
+ assert.ok(trace.hits.some(h=>h.vecRank)===(mode!=='关键词'));
+ if(mode!=='混合')assert.ok(trace.hits.every((h,i)=>(mode==='关键词'?h.kwRank:h.vecRank)===i+1));
+ assert.ok(answer.cites.length&&answer.cites.every(id=>trace.hits.some(h=>h.chunkId===id&&h.used)));
+}
+console.log('PASS 三种检索方式、单路排名、引用、回放和历史记录');
 assert.equal((await req('api/history',{method:'DELETE',headers:{cookie}})).status,200);
 assert.equal(d.prepare('select count(*) as n from citation').get().n,oldCount);
 assert.deepEqual(d.prepare('pragma foreign_key_check').all(),[]);
